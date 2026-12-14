@@ -26,6 +26,7 @@ pub(crate) fn meta(command: &str) -> Option<(&'static str, &'static str, &'stati
         "sequence.normalizeMixTrack" => (tl!("Normalize Mix Track"), "normalizeMix", tl!("OK")),
         "sequence.simplify" => (tl!("Simplify Sequence"), "simplify", tl!("Simplify")),
         "sequence.transcribe" => (tl!("Transcribe Sequence"), "transcribe", tl!("Transcribe")),
+        "transcript.createCaptions" => (tl!("Create Captions"), "createCaptions", tl!("Create")),
         "file.saveAsTemplate" => (tl!("Save as Template"), "saveTemplate", tl!("Save")),
         "markers.addFlashCue" => (tl!("Flash Cue Marker"), "flashCue", tl!("OK")),
         "help.systemCompatibilityReport" => (tl!("System Compatibility Report"), "systemReport", tl!("Close")),
@@ -49,6 +50,7 @@ fn dialog_command(id: &str) -> Option<&'static str> {
         "sequence.normalizeMixTrack" => "sequence.normalizeMixTrack",
         "sequence.simplify" => "sequence.simplify",
         "sequence.transcribe" => "sequence.transcribe",
+        "transcript.createCaptions" => "transcript.createCaptions",
         "file.saveAsTemplate" => "file.saveAsTemplate",
         "markers.addFlashCue" => "markers.addFlashCue",
         "file.newColorMatte" => "file.newColorMatte",
@@ -175,6 +177,7 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             json!({"language":"auto","track":"mix","diarize":true}),
             json!({"tracks":s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect::<Vec<_>>()).unwrap_or_default()}),
         ),
+        "transcript.createCaptions" => (caption_rule_defaults(), Value::Null),
         "file.saveAsTemplate" => (json!({"name":s.project.name}), Value::Null),
         "markers.addFlashCue" => (json!({"name":"","comment":""}), Value::Null),
         "file.newColorMatte" => {
@@ -274,6 +277,12 @@ fn custom_columns(s: &filmcraft_engine::Session) -> Value {
         .filter(|c| !filmcraft_engine::project_panel::BUILTIN_COLUMNS.contains(&c.as_str()))
         .collect();
     json!({ "columns": custom })
+}
+
+/// Create Captions starts short, as social videos use them (2-3 words, one line), not at the
+/// engine's subtitle defaults (42 characters on two lines).
+fn caption_rule_defaults() -> Value {
+    json!({"maxChars": 16, "lines": "1", "minSeconds": 0.3, "maxSeconds": 1.6, "gapFrames": 0})
 }
 
 fn text(key: impl Into<String>, label: &str) -> Param {
@@ -414,6 +423,15 @@ fn params_for(cmd: &str, info: &Value, fields: &DialogFields) -> Vec<Param> {
                 check("diarize", tl!("Recognize when different speakers are talking")),
             ]
         }
+        "transcript.createCaptions" => vec![
+            Param::section(tl!("Length")),
+            integer("maxChars", tl!("Maximum characters per line"), 4, 80, UnitKind::Points),
+            choice("lines", tl!("Lines"), &[("1", tl!("Single")), ("2", tl!("Double"))], true),
+            Param::section(tl!("Timing")),
+            Param::number("minSeconds", tl!("Minimum duration"), 0.3, 0.05, 2).bounds(Some(0.04), Some(10.0)).unit(UnitKind::Seconds),
+            Param::number("maxSeconds", tl!("Maximum duration"), 1.6, 0.1, 1).bounds(Some(0.2), Some(30.0)).unit(UnitKind::Seconds),
+            integer("gapFrames", tl!("Gap between captions"), 0, 30, UnitKind::Frames),
+        ],
         "clip.sourceSettings" => source_settings_rows(info),
         "file.saveAsTemplate" => vec![text("name", tl!("Template Name"))],
         "markers.addFlashCue" => vec![text("name", tl!("Name")), text("comment", tl!("Comments"))],
@@ -459,6 +477,12 @@ struct MenuForm {
 fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<String>, String> {
     if command == "markers.addFlashCue" && p["name"].as_str().is_some_and(str::is_empty) {
         p.as_object_mut().map(|m| m.remove("name"));
+    }
+    // the Lines radio answers "1" / "2"; the engine counts lines
+    if command == "transcript.createCaptions"
+        && let Some(n) = p["lines"].as_str().and_then(|s| s.parse::<u64>().ok())
+    {
+        p["lines"] = json!(n);
     }
     if command == "sequence.transcribe" && p["language"] == "auto" {
         p.as_object_mut().map(|m| m.remove("language"));

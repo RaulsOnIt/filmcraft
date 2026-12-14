@@ -157,7 +157,11 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         })
         .collect();
     let outline = (style.outline * scale).clamp(0.0, MAX_OUTLINE_RADIUS);
-    let grow = outline.ceil() + 1.0;
+    let join = filmcraft_text::LineJoin::from_index(style.outline_join);
+    let miter_limit = if style.miter_limit.is_finite() { style.miter_limit.clamp(1.0, 1000.0) } else { 2.5 };
+    // A mitred corner reaches up to `miter_limit` outline widths past the glyph.
+    let reach = if join == filmcraft_text::LineJoin::Miter { outline * miter_limit } else { outline };
+    let grow = reach.ceil() + 1.0;
     let bx0 = xs.iter().zip(&widths).map(|(x, _)| x - pad_x - grow).fold(f32::MAX, f32::min).floor();
     let bx1 = xs.iter().zip(&widths).map(|(x, lw)| x + lw + pad_x + grow).fold(f32::MIN, f32::max).ceil();
     let by0 = (top - grow).floor();
@@ -181,6 +185,7 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
     }
     let mut cover = vec![0.0f32; ow * oh];
     let mut bg = vec![0.0f32; ow * oh];
+    let mut outline_path = filmcraft_text::Path::new();
     for (i, line) in lines.iter().enumerate() {
         let lt = top + lh * i as f32;
         if style.background && style.background_color[3] > 0 {
@@ -197,11 +202,24 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         }
         let baseline = lt + (lh - (asc + desc)) / 2.0 + asc;
         let l = layout(line, &ts, &ParagraphStyle::default());
+        let at = render::at(xs[i], baseline.round());
         let mut m = filmcraft_text::Mask { w: ow, h: oh, a: std::mem::take(&mut cover) };
-        render::draw(&l, &render::at(xs[i], baseline.round()), &mut m, (ox, oy));
+        render::draw(&l, &at, &mut m, (ox, oy));
         cover = m.a;
+        if outline > 0.0 && join != filmcraft_text::LineJoin::Round {
+            outline_path.extend(&render::layout_path(&l, &at));
+        }
     }
-    let stroke = if outline > 0.0 { dilate(&cover, ow, oh, outline) } else { Vec::new() };
+    // Miter and bevel joins trace the glyph outlines as vectors so corners stay sharp (or cut
+    // straight); round joins grow the coverage, which rounds every corner.
+    let stroke = if outline <= 0.0 {
+        Vec::new()
+    } else if join == filmcraft_text::LineJoin::Round || outline_path.is_empty() {
+        dilate(&cover, ow, oh, outline)
+    } else {
+        let src = filmcraft_text::Mask { w: ow, h: oh, a: cover.clone() };
+        filmcraft_text::stroke::stroke_path(&outline_path, &src, outline, filmcraft_text::StrokeKind::Outer, join, miter_limit, -ox as f32, -oy as f32).a
+    };
     let (tc, bc, oc) = (lin(style.color), lin(style.background_color), lin(style.outline_color));
     let mut out = vec![0.0f32; ow * oh * 4];
     for j in 0..ow * oh {
@@ -667,6 +685,16 @@ mod tests {
         // a style the family lacks falls back to the nearest weight, like graphic text
         let missing = CaptionStyle { font_style: "No Such Style".into(), ..Default::default() };
         assert!(render_caption(&cap("Hello world"), &missing, 1920, 1080).is_some());
+    }
+
+    #[test]
+    fn a_mitred_outline_reaches_further_into_corners_than_a_round_one() {
+        // Sharp corners add outline coverage where a round join cuts the corner off.
+        let base = CaptionStyle { outline: 6.0, background: false, size: 120.0, ..Default::default() };
+        let round = render_caption(&cap("AVANTI"), &base, 1920, 1080).unwrap();
+        let miter = render_caption(&cap("AVANTI"), &CaptionStyle { outline_join: 0, ..base.clone() }, 1920, 1080).unwrap();
+        let ink = |o: &Overlay| o.px.chunks(4).map(|p| p[3]).sum::<f32>();
+        assert!(ink(&miter) > ink(&round), "mitred corners cover more than round ones");
     }
 
     #[test]

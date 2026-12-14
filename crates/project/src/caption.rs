@@ -96,6 +96,11 @@ pub struct CaptionStyle {
     /// Font style within the family (`Regular`, `Medium`, `SemiBold`, `Bold Italic`…), resolved
     /// like graphic text: the nearest weight when the family has no face of that name.
     pub font_style: String,
+    /// How the outline meets at corners: 0 miter (sharp), 1 round, 2 bevel. Round by default,
+    /// so captions made before this setting keep their look.
+    pub outline_join: u32,
+    /// A mitred corner longer than this many outline widths is cut to a bevel.
+    pub miter_limit: f32,
 }
 
 impl Default for CaptionStyle {
@@ -113,6 +118,8 @@ impl Default for CaptionStyle {
             outline: 0.0,
             outline_color: [0, 0, 0, 255],
             font_style: "SemiBold".into(),
+            outline_join: 1,
+            miter_limit: 2.5,
         }
     }
 }

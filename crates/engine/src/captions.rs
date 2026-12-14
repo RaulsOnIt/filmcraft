@@ -451,6 +451,7 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
             "background": t.style.background, "backgroundColor": hex(t.style.background_color),
             "align": format!("{:?}", t.style.align).to_lowercase(), "anchor": format!("{:?}", t.style.anchor).to_lowercase(),
             "margin": t.style.margin, "lineSpacing": t.style.line_spacing, "outline": t.style.outline, "outlineColor": hex(t.style.outline_color),
+            "outlineJoin": (["miter", "round", "bevel"].get(t.style.outline_join as usize).copied().unwrap_or("miter")), "miterLimit": t.style.miter_limit,
             "fontStyle": t.style.font_style,
         },
         "captions": t.captions.iter().map(|c| caption_json(s, c)).collect::<Vec<_>>(),
@@ -566,7 +567,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"reset":bool?}"##,
+            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"outlineJoin":"miter|round|bevel"?,"miterLimit":1..1000?,"reset":bool?}"##,
             has_caption_track,
             |s, p| {
                 let tid = track_param(s, p).ok_or_else(|| {
@@ -629,6 +630,16 @@ pub fn commands() -> Vec<CommandSpec> {
                         Some("bottom") => y.anchor = CaptionAnchor::Bottom,
                         Some(o) => return Err(bad("captions.setStyle", format!("unknown anchor `{o}`"))),
                         None => {}
+                    }
+                    match str_p(&p, "outlineJoin") {
+                        Some("miter") => y.outline_join = 0,
+                        Some("round") => y.outline_join = 1,
+                        Some("bevel") => y.outline_join = 2,
+                        Some(o) => return Err(bad("captions.setStyle", format!("unknown outlineJoin `{o}`"))),
+                        None => {}
+                    }
+                    if let Some(v) = f64_p(&p, "miterLimit") {
+                        y.miter_limit = (v as f32).clamp(1.0, 1000.0);
                     }
                     Ok(())
                 })?;

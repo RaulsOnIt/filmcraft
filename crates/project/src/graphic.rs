@@ -23,6 +23,8 @@ pub const SHAPE_LAYER: &str = "graphic_shape";
 pub const ALIGN_OPTS: &[&str] = &["Left", "Center", "Right", "Justify"];
 pub const CAPS_OPTS: &[&str] = &["Normal", "All Caps", "Small Caps"];
 pub const STROKE_OPTS: &[&str] = &["Outer", "Center", "Inner"];
+/// How stroke outlines meet at corners: sharp points (cut to a bevel past the miter limit), arcs, or straight cuts.
+pub const JOIN_OPTS: &[&str] = &["Miter", "Round", "Bevel"];
 pub const SHAPE_OPTS: &[&str] = &["Rectangle", "Ellipse", "Polygon", "Path"];
 pub const FILL_KIND_OPTS: &[&str] = &["Solid", "Linear Gradient"];
 
@@ -113,6 +115,8 @@ fn appearance() -> Vec<ParamDef> {
         co("stroke2_color", "Stroke 2 Color", [1.0, 0.85, 0.2, 1.0], A),
         fl("stroke2_width", "Stroke 2 Width", 10.0, (0.0, 1000.0), (0.0, 100.0), "", A),
         chc("stroke2_type", "Stroke 2 Type", STROKE_OPTS, 0, A),
+        chc("stroke_join", "Stroke Line Join", JOIN_OPTS, 0, A),
+        fl("stroke_miter_limit", "Stroke Miter Limit", 2.5, (1.0, 1000.0), (1.0, 20.0), "", A),
         bo("background", "Background", false, A),
         co("background_color", "Background Color", [0.0, 0.0, 0.0, 1.0], A),
         fl("background_opacity", "Background Opacity", 75.0, (0.0, 100.0), (0.0, 100.0), "%", A),
@@ -232,6 +236,10 @@ pub struct StrokeStyle {
     pub width: f32,
     /// 0 outer, 1 centre, 2 inner.
     pub kind: u32,
+    /// 0 miter, 1 round, 2 bevel ([`JOIN_OPTS`]).
+    pub join: u32,
+    /// A mitre longer than this many stroke widths is cut to a bevel.
+    pub miter_limit: f32,
 }
 
 impl StrokeStyle {
@@ -247,6 +255,7 @@ impl StrokeStyle {
             color: color.unwrap_or(self.color),
             width: width.filter(|v| v.is_finite()).map_or(self.width, |v| v.clamp(0.0, 1000.0)),
             kind: kind.filter(|v| *v <= 2).unwrap_or(self.kind),
+            ..self
         }
     }
 }
@@ -408,7 +417,14 @@ pub fn eval_layer(e: &EffectInstance, t: Tick, frame: (u32, u32)) -> Option<Laye
     };
     let mut strokes = Vec::new();
     for (on, c, w, k) in [("stroke", "stroke_color", "stroke_width", "stroke_type"), ("stroke2", "stroke2_color", "stroke2_width", "stroke2_type")] {
-        let style = StrokeStyle { enabled: bb(e, on, t), color: cc(e, c, t), width: ff(e, w, t).clamp(0.0, 1000.0), kind: ch(e, k, t) };
+        let style = StrokeStyle {
+            enabled: bb(e, on, t),
+            color: cc(e, c, t),
+            width: ff(e, w, t).clamp(0.0, 1000.0),
+            kind: ch(e, k, t),
+            join: ch(e, "stroke_join", t).min(2),
+            miter_limit: ff(e, "stroke_miter_limit", t).clamp(1.0, 1000.0),
+        };
         let runs: Vec<_> = match &content {
             LayerContent::Text(text) => text.runs.iter().map(|(_, s)| style.with_char_style(s, on == "stroke2")).collect(),
             LayerContent::Shape(_) => Vec::new(),

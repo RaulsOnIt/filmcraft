@@ -16,7 +16,7 @@ use filmcraft_project::graphic::{LayerContent, LayerSpec, LinearGradient, ShapeP
 use filmcraft_project::graphic_design::{GraphicMeta, PinNode, remap_time, resolve_pins, roll_offset};
 use filmcraft_project::{EffectInstance, TrackItem};
 use filmcraft_text::raster::{Xform, apply, fill_into, xform_scale};
-use filmcraft_text::{Align, Caps, Layout, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, layout_rich, mask, render};
+use filmcraft_text::{Align, Caps, Layout, LineJoin, Mask, ParagraphStyle, StrokeKind, StyleRun, TextStyle, layout_rich, mask, render, stroke as vstroke};
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
@@ -301,6 +301,8 @@ struct StrokeCoverage<'a> {
     origin: (i32, i32),
     scale: f32,
     filled: bool,
+    /// The shape layer's device-space outline, for vector strokes.
+    shape: Option<&'a filmcraft_text::Path>,
 }
 
 struct StrokeGroup {
@@ -315,10 +317,66 @@ struct StrokePlan {
 }
 
 impl StrokeCoverage<'_> {
+    /// The device-space outline whose coverage is `source`: the whole text (or one style run) and
+    /// the shape. None when there is no vector outline to trace.
+    fn outline(&self, run: Option<u16>) -> Option<filmcraft_text::Path> {
+        let mut p = filmcraft_text::Path::new();
+        if let Some(layout) = self.text {
+            p.extend(&render::layout_path_run(layout, self.transform, run));
+        }
+        if run.is_none()
+            && let Some(shape) = self.shape
+        {
+            p.extend(shape);
+        }
+        (!p.is_empty()).then_some(p)
+    }
+
     fn mask(&self, source: &Mask, stroke: &StrokeStyle) -> Mask {
-        let mut sm = mask::stroke(source, stroke.width * self.scale, stroke_kind(stroke.kind));
+        self.mask_for(source, stroke, None)
+    }
+
+    fn mask_for(&self, source: &Mask, stroke: &StrokeStyle, run: Option<u16>) -> Mask {
+        let width = stroke.width * self.scale;
+        let join = LineJoin::from_index(stroke.join);
+        // Round joins keep the distance-grown outline; miter and bevel trace the outline as vectors
+        // so corners stay sharp (or cut straight).
+        let traced = if join == LineJoin::Round { None } else { self.outline(run) };
+        let mut sm = match traced {
+            Some(path) => {
+                vstroke::stroke_path(&path, source, width, stroke_kind(stroke.kind), join, stroke.miter_limit, -self.origin.0 as f32, -self.origin.1 as f32)
+            }
+            None => mask::stroke(source, width, stroke_kind(stroke.kind)),
+        };
         // Outer coverage includes the glyph for a seamless fill. With Fill off, retain only
         // the ring outside all glyphs, including neighbours with another stroke colour.
+        if !self.filled && stroke.kind != 1 && stroke.kind != 2 {
+            sm.a.iter_mut().zip(&self.cover.a).for_each(|(v, c)| *v = v.min(1.0 - c));
+        }
+        sm
+    }
+
+    /// Stroke coverage for several style runs that share one stroke style.
+    fn runs_mask(&self, runs: &[u16], coverage: &Mask, stroke: &StrokeStyle) -> Mask {
+        let join = LineJoin::from_index(stroke.join);
+        let Some(layout) = self.text.filter(|_| join != LineJoin::Round) else { return self.mask(coverage, stroke) };
+        let mut path = filmcraft_text::Path::new();
+        for &run in runs {
+            path.extend(&render::layout_path_run(layout, self.transform, Some(run)));
+        }
+        if path.is_empty() {
+            return self.mask(coverage, stroke);
+        }
+        let mut sm = vstroke::stroke_path(
+            &path,
+            coverage,
+            stroke.width * self.scale,
+            stroke_kind(stroke.kind),
+            join,
+            stroke.miter_limit,
+            -self.origin.0 as f32,
+            -self.origin.1 as f32,
+        );
         if !self.filled && stroke.kind != 1 && stroke.kind != 2 {
             sm.a.iter_mut().zip(&self.cover.a).for_each(|(v, c)| *v = v.min(1.0 - c));
         }
@@ -361,7 +419,13 @@ impl StrokeCoverage<'_> {
             for &run in &group.runs {
                 render::draw_run(layout, self.transform, &mut coverage, self.origin, Some(run));
             }
-            paint(&self.mask(&coverage, &group.style), group.style);
+            let sm = if group.runs.len() == 1 {
+                self.mask_for(&coverage, &group.style, group.runs.first().copied())
+            } else {
+                // several runs share this style: trace them together
+                self.runs_mask(&group.runs, &coverage, &group.style)
+            };
+            paint(&sm, group.style);
         }
     }
 }
@@ -442,12 +506,13 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
         .flat_map(|stroke| std::iter::once(stroke.style).chain(stroke.runs.iter().copied()))
         .filter(StrokeStyle::active)
         .map(|stroke| {
+            let tip = if stroke.join == 0 { stroke.miter_limit.max(1.0) } else { 1.0 };
             if stroke.kind == 2 {
                 0.0
             } else if stroke.kind == 1 {
-                stroke.width / 2.0
+                stroke.width / 2.0 * tip
             } else {
-                stroke.width
+                stroke.width * tip
             }
         })
         .fold(0.0f32, f32::max);
@@ -483,7 +548,8 @@ pub fn raster_layer(spec: &LayerSpec, m: &Xform, cw: usize, ch: usize) -> Option
     if let Some(p) = &shape {
         fill_into(p, &mut cover, -x0 as f32, -y0 as f32);
     }
-    let stroke_cover = StrokeCoverage { cover: &cover, text: text.as_deref(), transform: m, origin: (x0, y0), scale: s, filled: ap.fill.is_some() };
+    let stroke_cover =
+        StrokeCoverage { cover: &cover, text: text.as_deref(), transform: m, origin: (x0, y0), scale: s, filled: ap.fill.is_some(), shape: shape.as_ref() };
     let strokes: Vec<_> = ap.strokes.iter().map(|stroke| stroke_cover.prepare(stroke)).collect();
     let outer = |k: u32| k != 1 && k != 2;
     let bg = ap.background.map(|(c, pad, r)| {

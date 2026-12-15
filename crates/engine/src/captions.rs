@@ -689,6 +689,91 @@ pub fn commands() -> Vec<CommandSpec> {
             }
             Ok(json!({"name": name, "deleted": true}))
         }),
+        spec(
+            "captions.stylePreset.importPremiere",
+            "Import Premiere Text Style…",
+            &[],
+            None,
+            r#"{"path":str,"name":str? (default: the style's own name),"track":id|"C1"? (also applied to this caption track, when there is one)}"#,
+            always,
+            |s, p| {
+                let cmd = "captions.stylePreset.importPremiere";
+                let path = str_p(p, "path").ok_or_else(|| bad(cmd, "need `path`"))?.to_string();
+                let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+                let st = crate::prtextstyle::parse(&bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+                let file_stem = std::path::Path::new(&path).file_stem().and_then(|f| f.to_str()).unwrap_or("Premiere style").to_string();
+                let name = str_p(p, "name")
+                    .map(str::to_string)
+                    .filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| if st.name.trim().is_empty() { file_stem } else { st.name.clone() });
+                // the target track's look (colours, outline, position) stays; the font and its size come from Premiere
+                let track = s.active_sequence().and_then(|_| track_param(s, p));
+                let height = s.active_sequence().map_or(1080.0, |q| f64::from(q.settings.height.max(1)));
+                let mut style = track.and_then(|t| s.active_sequence().and_then(|q| q.caption_track(t)).map(|t| t.style.clone())).unwrap_or_default();
+                style.font = st.font.clone();
+                style.font_style = st.font_style.clone();
+                if let Some(px) = st.size {
+                    // Premiere's size is in pixels of its frame; caption sizes are in pixels of a 1080-high frame
+                    style.size = ((f64::from(px) * 1080.0 / height) as f32).clamp(8.0, 200.0);
+                }
+                s.caption_style_presets.save(&name, style.clone()).map_err(|e| bad(cmd, e))?;
+                let applied = if let Some(tid) = track {
+                    s.edit_sequence("Import Premiere Text Style", move |q, _, _| {
+                        let t = q.caption_track_mut(tid).ok_or_else(|| bad(cmd, "no such caption track"))?;
+                        t.style = style;
+                        Ok(())
+                    })?;
+                    Some(tid.0)
+                } else {
+                    None
+                };
+                Ok(json!({
+                    "name": name.trim(), "font": st.font, "fontStyle": st.font_style, "premiereSize": st.size,
+                    "track": applied, "notRead": crate::prtextstyle::PremiereTextStyle::not_read(),
+                }))
+            },
+        ),
+        spec(
+            "captions.stylePreset.applyToGraphics",
+            "Apply Caption Style Preset to Selected Graphics",
+            &[],
+            None,
+            r#"{"name":str,"clips":[id]? (default: the selected graphic clips)}"#,
+            has_seq,
+            |s, p| {
+                let cmd = "captions.stylePreset.applyToGraphics";
+                let name = str_p(p, "name").ok_or_else(|| bad(cmd, "need `name`"))?;
+                let style = s.caption_style_presets.find(name).ok_or_else(|| bad(cmd, format!("no caption style preset named `{name}`")))?;
+                let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
+                let clips: Vec<ClipId> = match p.get("clips").and_then(Value::as_array) {
+                    Some(a) => a.iter().filter_map(Value::as_u64).map(ClipId).collect(),
+                    None => s.state.selection.clone(),
+                };
+                let clips: Vec<ClipId> = clips.into_iter().filter(|c| crate::graphics::is_graphic(s, seq, *c)).collect();
+                if clips.is_empty() {
+                    return Err(bad(cmd, "select one or more graphic clips (captions upgraded to graphics)"));
+                }
+                let k = f64::from(seq.settings.height.max(1)) / 1080.0;
+                let targets =
+                    clips.iter().map(|&c| crate::graphics::layer_effect_index(s, c, &Value::Null).map(|(_, e)| (c, e))).collect::<Result<Vec<_>>>()?;
+                let hex = |c: [u8; 4]| format!("#{:02x}{:02x}{:02x}", c[0], c[1], c[2]);
+                let mut props = serde_json::Map::new();
+                props.insert("font".into(), json!(style.font));
+                props.insert("font_style".into(), json!(style.font_style));
+                props.insert("size".into(), json!(f64::from(style.size) * k));
+                props.insert("fill_color".into(), json!(hex(style.color)));
+                props.insert("stroke".into(), json!(style.outline > 0.0));
+                if style.outline > 0.0 {
+                    props.insert("stroke_width".into(), json!(f64::from(style.outline) * k));
+                    props.insert("stroke_color".into(), json!(hex(style.outline_color)));
+                    props.insert("stroke_join".into(), json!(style.outline_join.min(2)));
+                    props.insert("stroke_miter_limit".into(), json!(style.miter_limit));
+                }
+                let tl = s.playhead();
+                crate::graphics::set_props_on(s, &targets, &props, tl, "Apply Caption Style Preset", None, false)?;
+                Ok(json!({"name": name, "clips": clips.iter().map(|c| c.0).collect::<Vec<_>>()}))
+            },
+        ),
         CommandSpec {
             id: "captions.stylePreset.list",
             label: "List Caption Style Presets",

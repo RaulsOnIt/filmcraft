@@ -708,3 +708,48 @@ fn caption_sidecar_reports_what_the_file_could_not_hold() {
     let v = export(&mut s, "srt");
     assert_eq!(v["captionSidecar"]["warnings"], json!([]), "SubRip holds the text as it is: {v}");
 }
+
+/// A Premiere text style becomes a preset and the track's font; the preset then restyles every
+/// listed caption that was upgraded to a graphic, in one undo step.
+#[test]
+fn premiere_text_style_imports_and_restyles_upgraded_captions_together() {
+    let dir = std::env::temp_dir().join(format!("fc-prtext-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = demo();
+    s.caption_style_presets.set_dir(&dir);
+    for at in [600, 610] {
+        s.execute("captions.add", json!({"text": "Hello", "seconds": at, "durationSeconds": 2})).unwrap();
+    }
+    let file = dir.join("big.prtextstyle");
+    std::fs::write(&file, crate::prtextstyle::tests::style_file("Big", "Acto-UltraBlack", 80.0)).unwrap();
+    let r = s.execute("captions.stylePreset.importPremiere", json!({"path": file.to_string_lossy(), "track": "C1"})).unwrap();
+    assert_eq!((r["name"].as_str(), r["font"].as_str(), r["fontStyle"].as_str()), (Some("Big"), Some("Acto"), Some("UltraBlack")), "{r}");
+    let track = s.active_sequence().unwrap().caption_tracks[0].clone();
+    assert_eq!((track.style.font.as_str(), track.style.font_style.as_str()), ("Acto", "UltraBlack"));
+    assert!(s.caption_style_presets.find("Big").is_some(), "saved as a preset");
+
+    let ids: Vec<u64> = track.captions.iter().filter(|c| c.text == "Hello").map(|c| c.id.0).collect();
+    s.execute("captions.setStyle", json!({"track": "C1", "font": "Inter", "fontStyle": "Regular"})).unwrap();
+    let up = s.execute("graphics.upgradeCaption", json!({"captions": ids})).unwrap();
+    let clips: Vec<u64> = up["clips"].as_array().map(|a| a.iter().filter_map(serde_json::Value::as_u64).collect()).unwrap_or_default();
+    assert!(clips.len() >= 2, "{up}");
+    let fonts = |s: &Session| -> Vec<String> {
+        let q = s.active_sequence().unwrap();
+        clips
+            .iter()
+            .map(|c| {
+                let it = q.find_item(ClipId(*c)).unwrap().1;
+                let e = it.effects.iter().find(|e| e.params.contains_key("font")).unwrap();
+                format!("{:?}/{:?}", e.params["font"].value, e.params["font_style"].value)
+            })
+            .collect()
+    };
+    let before = fonts(&s);
+    let undo = s.history.undo.len();
+    s.execute("captions.stylePreset.applyToGraphics", json!({"name": "Big", "clips": clips})).unwrap();
+    let after = fonts(&s);
+    assert!(after.iter().all(|f| f.contains("Acto") && f.contains("UltraBlack")), "{after:?}");
+    assert_ne!(before, after);
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    let _ = std::fs::remove_dir_all(&dir);
+}

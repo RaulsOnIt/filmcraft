@@ -317,7 +317,7 @@ pub(crate) fn set_props_keyed(
 /// [`set_props_keyed`] on several layers (each a clip and the effect index of one of its layers)
 /// as one undo step: every layer gets the same values, each at its own clip's media time, and an
 /// error on any of them changes none (#4625). Returns the first layer's keyframe counts.
-fn set_props_on(
+pub(crate) fn set_props_on(
     s: &mut Session,
     targets: &[(ClipId, usize)],
     props: &serde_json::Map<String, Value>,

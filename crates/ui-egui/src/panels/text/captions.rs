@@ -263,11 +263,37 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     if let Some((_, p)) = save.into_iter().next_back() {
         open_preset_save(app, ui.ctx(), p["track"].as_u64().unwrap_or_default());
     }
+    let (import, actions): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(cmd, _)| cmd == OPEN_PREMIERE_IMPORT);
+    if let Some((_, p)) = import.into_iter().next_back() {
+        open_premiere_import(app, p["track"].as_u64().unwrap_or_default());
+    }
     run(app, ui, actions);
 }
 
 /// The style strip's own action: open the Save Caption Style Preset form for a track.
 const OPEN_PRESET_SAVE: &str = "text.captions.stylePreset.openSave";
+
+/// The style strip's own action: pick a Premiere `.prtextstyle` to import for a track.
+const OPEN_PREMIERE_IMPORT: &str = "text.captions.stylePreset.openImportPremiere";
+
+/// Import Premiere Text Style…: the picked `.prtextstyle` becomes a caption style preset and the
+/// track's style. The status line says what was taken and what Premiere's style holds that
+/// FilmCraft does not read yet.
+fn open_premiere_import(app: &mut FilmcraftApp, track: u64) {
+    use crate::native_dialogs::FileDialog;
+    app.pick_ui_file_dialog(FileDialog::open_file(tl!("Premiere text style"), &["prtextstyle"]), move |app, paths| {
+        for path in paths {
+            match app.session.execute("captions.stylePreset.importPremiere", json!({"path": path, "track": track})) {
+                Ok(r) => {
+                    let name = r["name"].as_str().unwrap_or_default().to_string();
+                    let font = format!("{} {}", r["font"].as_str().unwrap_or_default(), r["fontStyle"].as_str().unwrap_or_default());
+                    app.ui.status = tlf!("Imported “{name}” ({font}); colours and strokes are not read from Premiere styles yet", name, font);
+                }
+                Err(error) => app.ui.status = error.to_string(),
+            }
+        }
+    });
+}
 
 /// What the style strip's Style menu lists: the saved presets, and whether a copied track style can be pasted.
 struct StyleMenu {
@@ -333,6 +359,9 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
         if MenuItem::new(tl!("Save Current Style as Preset…")).automation_key("text.captions.style.preset.openSave").show(ui).ran {
             actions.push((OPEN_PRESET_SAVE.into(), json!({"track": track})));
         }
+        if MenuItem::new(tl!("Import Premiere Text Style…")).automation_key("text.captions.style.preset.importPremiere").show(ui).ran {
+            actions.push((OPEN_PREMIERE_IMPORT.into(), json!({"track": track})));
+        }
         if !menu.presets.is_empty() {
             craft::ui::display::Divider::horizontal().show(ui);
             for (index, name) in menu.presets.iter().enumerate() {
@@ -340,6 +369,13 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
                     actions.push(("captions.stylePreset.apply".into(), json!({"track": track, "name": name})));
                 }
             }
+            Menu::submenu_row(ui, tl!("Apply Preset to Selected Graphics"), |ui, _| {
+                for (index, name) in menu.presets.iter().enumerate() {
+                    if MenuItem::new(name.clone()).automation_key(format!("text.captions.style.preset.{index}.applyToGraphics")).show(ui).ran {
+                        actions.push(("captions.stylePreset.applyToGraphics".into(), json!({"name": name})));
+                    }
+                }
+            });
             Menu::submenu_row(ui, tl!("Delete Preset"), |ui, _| {
                 for (index, name) in menu.presets.iter().enumerate() {
                     if MenuItem::new(name.clone()).automation_key(format!("text.captions.style.preset.{index}.delete")).show(ui).ran {

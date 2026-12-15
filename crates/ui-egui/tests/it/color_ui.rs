@@ -372,6 +372,28 @@ fn lumetri_presets_drag_onto_a_timeline_clip() {
     assert_eq!(lumetri(&mut d, target), Value::Null);
 }
 
+/// A preset dropped on one of several selected clips goes on every selected clip, in one undo step.
+#[test]
+fn lumetri_preset_dropped_on_a_selected_clip_reaches_the_whole_selection() {
+    let mut d = Driver::demo();
+    d.ok("ui.panel.show", json!({"panel": "Effects"}));
+    d.frames(3);
+    let seq = d.exec("sequence.inspect", json!({}));
+    let clip = |i: usize| seq["video"][0]["items"][i]["clip"].as_u64().unwrap_or_else(|| panic!("no clip {i}: {seq}"));
+    let (first, second) = (clip(0), clip(1));
+    d.exec("timeline.select", json!({"clips": [first, second]}));
+    d.click("effects.folder.Lumetri Presets");
+    d.click("effects.folder.Lumetri Presets/Monochrome");
+    d.frames(2);
+    let undo = d.exec("history.list", json!({}))["undo"].as_array().map_or(0, Vec::len);
+    d.ok("ui.drag", json!({"from": {"id": "effects.lumetriPreset.Neutral Mono"}, "to": {"id": format!("timeline.clip.{second}")}, "steps": 8}));
+    d.frames(3);
+    for c in [first, second] {
+        assert_ne!(lumetri(&mut d, c), Value::Null, "clip {c} of the selection got the preset");
+    }
+    assert_eq!(d.exec("history.list", json!({}))["undo"].as_array().map_or(0, Vec::len), undo + 1, "one undo step");
+}
+
 /// #1910: Project panel ▸ right-click one of several selected clips ▸ Interpret Footage… sets the
 /// colour space of every selected clip in one undo step; a clip right-clicked outside the
 /// selection is interpreted alone.

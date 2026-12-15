@@ -504,7 +504,7 @@ fn apply_template(app: &mut FilmcraftApp, spot: &Spot, template: &str) {
 }
 
 fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
-    let (clip, transition) = {
+    let (clips, transition) = {
         let Some(seq) = app.session.active_sequence() else { return };
         let Some(l) = landing(seq, spot) else { return };
         let transition = if transition_kind(effect).is_some() {
@@ -513,25 +513,47 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         } else {
             None
         };
-        (l.clip, transition)
+        let clips = if transition.is_some() { vec![l.clip] } else { effect_targets(seq, &app.session.state.selection, &l) };
+        (clips, transition)
     };
+    let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
     let result = if let Some(name) = effect.strip_prefix("preset:") {
-        app.session.execute("presets.apply", json!({"preset": name, "clips": [clip.0]}))
+        app.session.execute("presets.apply", json!({"preset": name, "clips": ids}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
-        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": [clip.0]}))
+        app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": ids}))
     } else if let Some(params) = transition {
         app.session.execute("effects.apply", params)
     } else {
-        app.session.execute("effects.apply", json!({"effect": effect, "clips": [clip.0]}))
+        app.session.execute("effects.apply", json!({"effect": effect, "clips": ids}))
     };
     match result {
         Ok(_) => {
-            if let Err(e) = app.session.execute("timeline.select", json!({"clips": [clip.0]})) {
+            if let Err(e) = app.session.execute("timeline.select", json!({"clips": ids})) {
                 fail(app, e);
             }
         }
         Err(e) => fail(app, e),
     }
+}
+
+/// The clips a dropped effect goes on: the clip it landed on, or, when that clip is part of a
+/// selection of several, every selected clip on the same kind of track (so an animation dropped on
+/// one of many selected captions reaches them all).
+fn effect_targets(seq: &filmcraft_project::Sequence, selection: &[ClipId], l: &Landing) -> Vec<ClipId> {
+    if !selection.contains(&l.clip) {
+        return vec![l.clip];
+    }
+    let tracks = match l.kind {
+        TrackKind::Video => &seq.video_tracks,
+        TrackKind::Audio => &seq.audio_tracks,
+    };
+    let mut out = vec![l.clip];
+    for c in selection {
+        if *c != l.clip && tracks.iter().any(|t| seq.find_item(*c).is_some_and(|(tid, _)| tid == t.id)) {
+            out.push(*c);
+        }
+    }
+    out
 }
 
 /// Imports the dropped files that have a path and places the new items end to end from the drop

@@ -87,12 +87,17 @@ fn repeated_home_and_end_keys_reveal_a_playhead_already_at_the_endpoint() {
 }
 
 fn wheel(d: &mut Driver, target: &str, delta: egui::Vec2, modifiers: egui::Modifiers) {
+    wheel_in(d, target, delta, modifiers, egui::MouseWheelUnit::Point);
+}
+
+/// A wheel turn in `unit`: a mouse's notched wheel reports lines (Windows), a touchpad points.
+fn wheel_in(d: &mut Driver, target: &str, delta: egui::Vec2, modifiers: egui::Modifiers, unit: egui::MouseWheelUnit) {
     let [x, y, w, h] = d.rect(target);
     let pos = egui::pos2(x + w / 2., y + h / 2.);
     d.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
     d.frames(1);
     d.harness.input_mut().events.push(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Point,
+        unit,
         delta,
         phase: egui::TouchPhase::Move,
         source: egui::MouseWheelSource::Unknown,
@@ -181,4 +186,27 @@ fn shift_wheel_is_scoped_to_the_native_timeline_window() {
     d.frames(3);
     assert_eq!(d.app().ui.timeline.video_track_h, before + 12.);
     assert_eq!(d.view(), view);
+}
+
+/// A plain vertical mouse wheel over the time area: under Horizontal it scrolls time (down goes later) without
+/// zooming; under Vertical it leaves time alone and Ctrl+wheel scrolls time. Both for a touchpad's points and a
+/// notched mouse wheel's lines.
+#[test]
+fn vertical_wheel_follows_the_mouse_scrolling_preference() {
+    let mut d = Driver::demo();
+    for unit in [egui::MouseWheelUnit::Point, egui::MouseWheelUnit::Line] {
+        let turn = if unit == egui::MouseWheelUnit::Line { -1. } else { -40. };
+        d.app().session.prefs.timeline.mouse_scrolling = "horizontal".into();
+        d.set_view(2., 160.);
+        wheel_in(&mut d, "timeline.tracks", egui::vec2(0., turn), egui::Modifiers::NONE, unit);
+        assert!(d.view().0 > 2., "Horizontal: the wheel turned down scrolls later in time ({unit:?})");
+        assert_eq!(d.view().1, 160., "and does not zoom ({unit:?})");
+
+        d.app().session.prefs.timeline.mouse_scrolling = "vertical".into();
+        d.set_view(2., 160.);
+        wheel_in(&mut d, "timeline.tracks", egui::vec2(0., turn), egui::Modifiers::NONE, unit);
+        assert_eq!(d.view(), (2., 160.), "Vertical: the plain wheel leaves time alone ({unit:?})");
+        wheel_in(&mut d, "timeline.tracks", egui::vec2(0., turn), egui::Modifiers::COMMAND, unit);
+        assert!(d.view().0 > 2., "Vertical: Ctrl+wheel scrolls time ({unit:?})");
+    }
 }

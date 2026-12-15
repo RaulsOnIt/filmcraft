@@ -218,7 +218,7 @@ pub fn render_caption(c: &Caption, style: &CaptionStyle, w: usize, h: usize) -> 
         dilate(&cover, ow, oh, outline)
     } else {
         let src = filmcraft_text::Mask { w: ow, h: oh, a: cover.clone() };
-        filmcraft_text::stroke::stroke_path(&outline_path, &src, outline, filmcraft_text::StrokeKind::Outer, join, miter_limit, -ox as f32, -oy as f32).a
+        filmcraft_text::stroke::stroke_path(&outline_path, &src, outline, filmcraft_text::StrokeKind::Outer, join, miter_limit, (-ox as f32, -oy as f32)).a
     };
     let (tc, bc, oc) = (lin(style.color), lin(style.background_color), lin(style.outline_color));
     let mut out = vec![0.0f32; ow * oh * 4];

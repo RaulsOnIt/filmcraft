@@ -344,7 +344,7 @@ impl StrokeCoverage<'_> {
         let traced = if join == LineJoin::Round { None } else { self.outline(run) };
         let mut sm = match traced {
             Some(path) => {
-                vstroke::stroke_path(&path, source, width, stroke_kind(stroke.kind), join, stroke.miter_limit, -self.origin.0 as f32, -self.origin.1 as f32)
+                vstroke::stroke_path(&path, source, width, stroke_kind(stroke.kind), join, stroke.miter_limit, (-self.origin.0 as f32, -self.origin.1 as f32))
             }
             None => mask::stroke(source, width, stroke_kind(stroke.kind)),
         };
@@ -374,8 +374,7 @@ impl StrokeCoverage<'_> {
             stroke_kind(stroke.kind),
             join,
             stroke.miter_limit,
-            -self.origin.0 as f32,
-            -self.origin.1 as f32,
+            (-self.origin.0 as f32, -self.origin.1 as f32),
         );
         if !self.filled && stroke.kind != 1 && stroke.kind != 2 {
             sm.a.iter_mut().zip(&self.cover.a).for_each(|(v, c)| *v = v.min(1.0 - c));

@@ -149,9 +149,10 @@ pub fn outline(path: &Path, half: f32, join: LineJoin, miter_limit: f32) -> Path
 }
 
 /// Stroke coverage of `width` pixels for the shape `path`, whose own coverage is `cover` (the
-/// same pixel grid, `path` offset by `(dx, dy)` into it), with sharp joins. Outer strokes include
+/// same pixel grid, `path` offset by `offset` into it), with sharp joins. Outer strokes include
 /// the shape (as [`mask::stroke`](crate::mask::stroke) does), inner strokes stay inside it.
-pub fn stroke_path(path: &Path, cover: &Mask, width: f32, kind: StrokeKind, join: LineJoin, miter_limit: f32, dx: f32, dy: f32) -> Mask {
+pub fn stroke_path(path: &Path, cover: &Mask, width: f32, kind: StrokeKind, join: LineJoin, miter_limit: f32, offset: (f32, f32)) -> Mask {
+    let (dx, dy) = offset;
     let half = match kind {
         StrokeKind::Center => width / 2.0,
         StrokeKind::Outer | StrokeKind::Inner => width,
@@ -181,8 +182,8 @@ mod tests {
     /// Coverage just outside a corner, on the diagonal.
     fn corner_cover(join: LineJoin) -> f32 {
         let p = square(20.0, 20.0, 20.0);
-        let cover = fill(&p, 64, 64, 0.0, 0.0);
-        let m = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, join, 4.0, 0.0, 0.0);
+        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let m = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, join, 4.0, (0.0, 0.0));
         // 7.8 px out along the diagonal from the corner (20, 20): inside a 6 px mitre (8.5 px), outside a
         // 6 px round or bevel join.
         m.get(14, 14)
@@ -199,18 +200,18 @@ mod tests {
     fn a_miter_past_the_limit_becomes_a_bevel() {
         // A square's corners need a ratio of about 1.41; a limit below that bevels them.
         let p = square(20.0, 20.0, 20.0);
-        let cover = fill(&p, 64, 64, 0.0, 0.0);
-        let sharp = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, LineJoin::Miter, 2.0, 0.0, 0.0);
-        let cut = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, LineJoin::Miter, 1.2, 0.0, 0.0);
+        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let sharp = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, LineJoin::Miter, 2.0, (0.0, 0.0));
+        let cut = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, LineJoin::Miter, 1.2, (0.0, 0.0));
         assert!(sharp.get(14, 14) > cut.get(14, 14));
     }
 
     #[test]
     fn outer_covers_the_shape_and_inner_stays_inside() {
         let p = square(20.0, 20.0, 20.0);
-        let cover = fill(&p, 64, 64, 0.0, 0.0);
-        let outer = stroke_path(&p, &cover, 4.0, StrokeKind::Outer, LineJoin::Miter, 4.0, 0.0, 0.0);
-        let inner = stroke_path(&p, &cover, 4.0, StrokeKind::Inner, LineJoin::Miter, 4.0, 0.0, 0.0);
+        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let outer = stroke_path(&p, &cover, 4.0, StrokeKind::Outer, LineJoin::Miter, 4.0, (0.0, 0.0));
+        let inner = stroke_path(&p, &cover, 4.0, StrokeKind::Inner, LineJoin::Miter, 4.0, (0.0, 0.0));
         assert!(outer.get(30, 30) > 0.99, "outer includes the fill");
         assert!(outer.get(30, 17) > 0.99, "outer reaches outside the edge");
         assert!(inner.get(30, 17) < 0.01, "inner stays inside");
@@ -223,8 +224,8 @@ mod tests {
         // A ring: outer square and an inner square hole (opposite winding).
         let mut p = square(10.0, 10.0, 40.0);
         p.extend(&Path::polygon(&[(20.0, 20.0), (20.0, 40.0), (40.0, 40.0), (40.0, 20.0)]));
-        let cover = fill(&p, 64, 64, 0.0, 0.0);
-        let m = stroke_path(&p, &cover, 3.0, StrokeKind::Center, LineJoin::Miter, 4.0, 0.0, 0.0);
+        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let m = stroke_path(&p, &cover, 3.0, StrokeKind::Center, LineJoin::Miter, 4.0, (0.0, 0.0));
         assert!(m.get(30, 20) > 0.5, "the hole's edge carries a stroke");
         assert!(m.get(30, 30) < 0.01, "the hole's middle stays empty");
     }

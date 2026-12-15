@@ -523,7 +523,8 @@ pub fn properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     let ph = app.session.playhead();
     let mt = it.effect_time_at(ph.clamp(it.start, it.end() - Tick(1)));
     let idx = layer_indices(&it.effects);
-    let sel = app.session.state.graphic_layers.first().copied().filter(|l| *l < idx.len());
+    // a graphic with one layer (a caption upgraded to a graphic) shows that layer without picking it first
+    let sel = app.session.state.graphic_layers.first().copied().filter(|l| *l < idx.len()).or((idx.len() == 1).then_some(0));
     let group = sel.map_or_else(Vec::new, |l| property_targets(app, clip, &it, l));
     let mut actions: Vec<(String, Value)> = Vec::new();
     let [r, g, b] = app.session.prefs.labels.rgb(it.label);

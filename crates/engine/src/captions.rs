@@ -696,42 +696,7 @@ pub fn commands() -> Vec<CommandSpec> {
             None,
             r#"{"path":str,"name":str? (default: the style's own name),"track":id|"C1"? (also applied to this caption track, when there is one)}"#,
             always,
-            |s, p| {
-                let cmd = "captions.stylePreset.importPremiere";
-                let path = str_p(p, "path").ok_or_else(|| bad(cmd, "need `path`"))?.to_string();
-                let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
-                let st = crate::prtextstyle::parse(&bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
-                let file_stem = std::path::Path::new(&path).file_stem().and_then(|f| f.to_str()).unwrap_or("Premiere style").to_string();
-                let name = str_p(p, "name")
-                    .map(str::to_string)
-                    .filter(|n| !n.trim().is_empty())
-                    .unwrap_or_else(|| if st.name.trim().is_empty() { file_stem } else { st.name.clone() });
-                // the target track's look (colours, outline, position) stays; the font and its size come from Premiere
-                let track = s.active_sequence().and_then(|_| track_param(s, p));
-                let height = s.active_sequence().map_or(1080.0, |q| f64::from(q.settings.height.max(1)));
-                let mut style = track.and_then(|t| s.active_sequence().and_then(|q| q.caption_track(t)).map(|t| t.style.clone())).unwrap_or_default();
-                style.font = st.font.clone();
-                style.font_style = st.font_style.clone();
-                if let Some(px) = st.size {
-                    // Premiere's size is in pixels of its frame; caption sizes are in pixels of a 1080-high frame
-                    style.size = ((f64::from(px) * 1080.0 / height) as f32).clamp(8.0, 200.0);
-                }
-                s.caption_style_presets.save(&name, style.clone()).map_err(|e| bad(cmd, e))?;
-                let applied = if let Some(tid) = track {
-                    s.edit_sequence("Import Premiere Text Style", move |q, _, _| {
-                        let t = q.caption_track_mut(tid).ok_or_else(|| bad(cmd, "no such caption track"))?;
-                        t.style = style;
-                        Ok(())
-                    })?;
-                    Some(tid.0)
-                } else {
-                    None
-                };
-                Ok(json!({
-                    "name": name.trim(), "font": st.font, "fontStyle": st.font_style, "premiereSize": st.size,
-                    "track": applied, "notRead": crate::prtextstyle::PremiereTextStyle::not_read(),
-                }))
-            },
+            import_premiere_style,
         ),
         spec(
             "captions.stylePreset.applyToGraphics",
@@ -1035,6 +1000,45 @@ fn show_all(s: &mut Session, on: bool) -> Result<Value> {
         Ok(())
     })?;
     Ok(Value::Null)
+}
+
+/// Import Premiere Text Style…: a `.prtextstyle` becomes a caption style preset and, with a caption
+/// track (`track`, else the first), that track's style.
+pub(crate) fn import_premiere_style(s: &mut Session, p: &Value) -> Result<Value> {
+    let cmd = "captions.stylePreset.importPremiere";
+    let path = str_p(p, "path").ok_or_else(|| bad(cmd, "need `path`"))?.to_string();
+    let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let st = crate::prtextstyle::parse(&bytes).map_err(|e| bad(cmd, format!("{path}: {e}")))?;
+    let file_stem = std::path::Path::new(&path).file_stem().and_then(|f| f.to_str()).unwrap_or("Premiere style").to_string();
+    let name = str_p(p, "name")
+        .map(str::to_string)
+        .filter(|n| !n.trim().is_empty())
+        .unwrap_or_else(|| if st.name.trim().is_empty() { file_stem } else { st.name.clone() });
+    // the target track's look (colours, outline, position) stays; the font and its size come from Premiere
+    let track = s.active_sequence().and_then(|_| track_param(s, p));
+    let height = s.active_sequence().map_or(1080.0, |q| f64::from(q.settings.height.max(1)));
+    let mut style = track.and_then(|t| s.active_sequence().and_then(|q| q.caption_track(t)).map(|t| t.style.clone())).unwrap_or_default();
+    style.font = st.font.clone();
+    style.font_style = st.font_style.clone();
+    if let Some(px) = st.size {
+        // Premiere's size is in pixels of its frame; caption sizes are in pixels of a 1080-high frame
+        style.size = ((f64::from(px) * 1080.0 / height) as f32).clamp(8.0, 200.0);
+    }
+    s.caption_style_presets.save(&name, style.clone()).map_err(|e| bad(cmd, e))?;
+    let applied = if let Some(tid) = track {
+        s.edit_sequence("Import Premiere Text Style", move |q, _, _| {
+            let t = q.caption_track_mut(tid).ok_or_else(|| bad(cmd, "no such caption track"))?;
+            t.style = style;
+            Ok(())
+        })?;
+        Some(tid.0)
+    } else {
+        None
+    };
+    Ok(json!({
+        "name": name.trim(), "font": st.font, "fontStyle": st.font_style, "premiereSize": st.size,
+        "track": applied, "notRead": crate::prtextstyle::PremiereTextStyle::not_read(),
+    }))
 }
 
 #[cfg(test)]

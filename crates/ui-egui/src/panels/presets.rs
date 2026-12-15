@@ -118,15 +118,17 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
             });
         }
         "presets.import" => {
-            let request = PickRequest::open_many("effectPresets").filter(tl!("Effect presets"), &["prfpset", "json"]);
+            let request = PickRequest::open_many("effectPresets").filter(tl!("Effect presets and text styles"), &["prfpset", "json", "prtextstyle"]);
             app.pick_ui(request, |app, picked| {
                 let Picked::Paths(paths) = picked else { return };
                 let mut imported = 0usize;
                 let mut skipped = 0usize;
                 let mut warnings = 0usize;
                 let mut errors = Vec::new();
+                let mut text_styles = Vec::new();
                 for path in paths {
                     match app.session.execute("presets.import", json!({"path": path.to_string_lossy()})) {
+                        Ok(v) if v["textStyle"] == json!(true) => text_styles.push(v["name"].as_str().unwrap_or_default().to_string()),
                         Ok(v) => {
                             imported += v["imported"].as_array().map_or(0, Vec::len);
                             skipped += v["skipped"].as_array().map_or(0, Vec::len);
@@ -138,7 +140,13 @@ pub fn run(app: &mut FilmcraftApp, ctx: &egui::Context, cmd: &str, name: &str) {
                 if imported > 0 && !app.ui.expanded_fx.contains(&"Presets".to_string()) {
                     app.ui.expanded_fx.push("Presets".to_string());
                 }
-                app.ui.status = if let Some(e) = errors.first() {
+                app.ui.status = if !text_styles.is_empty() && imported == 0 && errors.is_empty() {
+                    let names = text_styles.join(", ");
+                    tlf!(
+                        "Imported text style {names} as a caption style (Text ▸ Captions ▸ Style); colours and strokes are not read from Premiere styles yet",
+                        names
+                    )
+                } else if let Some(e) = errors.first() {
                     if imported > 0 { tlf!("Imported {n} preset(s); not imported: {error}", n = imported, error = e) } else { e.clone() }
                 } else if skipped > 0 && warnings > 0 {
                     tlf!(

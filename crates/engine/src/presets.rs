@@ -1306,6 +1306,14 @@ fn import(s: &mut Session, p: &Value) -> Result<Value> {
         ));
     }
     let bytes = s.services.read_file(path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    // a Premiere text style is not an effect preset: it becomes a caption style preset
+    let is_text_style = std::path::Path::new(path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("prtextstyle"))
+        || (String::from_utf8_lossy(&bytes[..bytes.len().min(64 * 1024)]).contains("<StyleProjectItem") && crate::prtextstyle::parse(&bytes).is_ok());
+    if is_text_style {
+        let mut r = crate::captions::import_premiere_style(s, &json!({"path": path}))?;
+        r["textStyle"] = json!(true);
+        return Ok(r);
+    }
 
     let parsed = parse_file_detailed(&bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
     let indexable =

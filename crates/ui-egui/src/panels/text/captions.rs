@@ -272,6 +272,11 @@ fn run_style_actions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String
     if let Some((_, p)) = import.into_iter().next_back() {
         open_premiere_import(app, p["track"].as_u64().unwrap_or_default());
     }
+    let (export, actions): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(cmd, _)| cmd == OPEN_STYLE_EXPORT);
+    if let Some((_, p)) = export.into_iter().next_back() {
+        let names = p["names"].as_array().map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect()).unwrap_or_default();
+        open_style_export(app, names);
+    }
     run(app, ui, actions);
 }
 
@@ -298,22 +303,49 @@ const OPEN_PRESET_SAVE: &str = "text.captions.stylePreset.openSave";
 /// The style strip's own action: pick a Premiere `.prtextstyle` to import for a track.
 const OPEN_PREMIERE_IMPORT: &str = "text.captions.stylePreset.openImportPremiere";
 
-/// Import Premiere Text Style…: the picked `.prtextstyle` becomes a caption style preset and the
-/// track's style. The status line says what was taken and what Premiere's style holds that
-/// FilmCraft does not read yet.
+/// The style strip's own action: pick where to export style presets (`names`, every one when empty).
+const OPEN_STYLE_EXPORT: &str = "text.captions.stylePreset.openExport";
+
+/// Import Style File…: a FilmCraft `.fcstyle` (every style and every field) or a Premiere `.prtextstyle` (font and
+/// size) becomes caption style presets, and the first goes on the track. The status line says what was taken.
 fn open_premiere_import(app: &mut FilmcraftApp, track: u64) {
     use crate::native_dialogs::FileDialog;
-    app.pick_ui_file_dialog(FileDialog::open_file(tl!("Premiere text style"), &["prtextstyle"]), move |app, paths| {
+    app.pick_ui_file_dialog(FileDialog::open_file(tl!("Caption styles (FilmCraft or Premiere)"), &["fcstyle", "prtextstyle"]), move |app, paths| {
         for path in paths {
-            match app.session.execute("captions.stylePreset.importPremiere", json!({"path": path, "track": track})) {
-                Ok(r) => {
+            match app.session.execute("captions.stylePreset.importFile", json!({"path": path, "track": track})) {
+                Ok(r) if r["kind"] == "premiere" => {
                     let name = r["name"].as_str().unwrap_or_default().to_string();
                     let font = format!("{} {}", r["font"].as_str().unwrap_or_default(), r["fontStyle"].as_str().unwrap_or_default());
                     app.ui.status = tlf!("Imported “{name}” ({font}); colours and strokes are not read from Premiere styles yet", name, font);
                 }
+                Ok(r) => {
+                    let names = r["names"].as_array().map(|a| a.iter().filter_map(Value::as_str).collect::<Vec<_>>().join(", ")).unwrap_or_default();
+                    app.ui.status = tlf!("Imported caption styles: {names}", names);
+                }
                 Err(error) => app.ui.status = error.to_string(),
             }
         }
+    });
+}
+
+/// Export Style Presets…: `names` (every preset when empty) to a FilmCraft `.fcstyle` file the user names. FilmCraft
+/// imports it back with every field; Premiere does not open it, and the status line says so.
+fn open_style_export(app: &mut FilmcraftApp, names: Vec<String>) {
+    use crate::native_dialogs::FileDialog;
+    let file = match names.as_slice() {
+        [one] => one.clone(),
+        _ => tl!("Caption Styles").to_string(),
+    };
+    app.pick_ui_file_dialog(FileDialog::save_as(tl!("FilmCraft caption styles"), &["fcstyle"], &file), move |app, paths| {
+        let Some(path) = paths.into_iter().next() else { return };
+        let params = if names.is_empty() { json!({"path": path}) } else { json!({"path": path, "names": names}) };
+        app.ui.status = match app.session.execute("captions.stylePreset.export", params) {
+            Ok(r) => {
+                let n = r["names"].as_array().map_or(0, Vec::len);
+                tlf!("Exported {n} caption style(s) to a FilmCraft style file (not a Premiere file)", n)
+            }
+            Err(error) => error.to_string(),
+        };
     });
 }
 
@@ -381,7 +413,7 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
         if MenuItem::new(tl!("Save Current Style as Preset…")).automation_key("text.captions.style.preset.openSave").show(ui).ran {
             actions.push((OPEN_PRESET_SAVE.into(), json!({"track": track})));
         }
-        if MenuItem::new(tl!("Import Premiere Text Style…")).automation_key("text.captions.style.preset.importPremiere").show(ui).ran {
+        if MenuItem::new(tl!("Import Style File (FilmCraft or Premiere)…")).automation_key("text.captions.style.preset.importPremiere").show(ui).ran {
             actions.push((OPEN_PREMIERE_IMPORT.into(), json!({"track": track})));
         }
         if !menu.presets.is_empty() {
@@ -395,6 +427,16 @@ fn style_menu(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &St
                 for (index, name) in menu.presets.iter().enumerate() {
                     if MenuItem::new(name.clone()).automation_key(format!("text.captions.style.preset.{index}.applyToGraphics")).show(ui).ran {
                         actions.push(("captions.stylePreset.applyToGraphics".into(), json!({"name": name})));
+                    }
+                }
+            });
+            Menu::submenu_row(ui, tl!("Export Style Presets"), |ui, _| {
+                if MenuItem::new(tl!("All Presets…")).automation_key("text.captions.style.preset.exportAll").show(ui).ran {
+                    actions.push((OPEN_STYLE_EXPORT.into(), json!({"names": []})));
+                }
+                for (index, name) in menu.presets.iter().enumerate() {
+                    if MenuItem::new(format!("{name}…")).automation_key(format!("text.captions.style.preset.{index}.export")).show(ui).ran {
+                        actions.push((OPEN_STYLE_EXPORT.into(), json!({"names": [name]})));
                     }
                 }
             });

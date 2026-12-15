@@ -783,3 +783,27 @@ fn upgrading_a_caption_keeps_its_outline_corners() {
     assert_eq!(e.params["stroke_join"].value, filmcraft_project::ParamValue::Choice(0), "miter");
     assert_eq!(e.params["stroke_miter_limit"].value, filmcraft_project::ParamValue::Float(3.0));
 }
+
+/// Export Caption Style Presets writes every field; importing the file restores the same style.
+#[test]
+fn exported_caption_styles_import_back_unchanged() {
+    let dir = std::env::temp_dir().join(format!("fc-style-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = demo();
+    s.caption_style_presets.set_dir(&dir);
+    s.execute("captions.add", json!({"text": "Hi", "seconds": 600, "durationSeconds": 2})).unwrap();
+    s.execute("captions.setStyle", json!({"track": "C1", "font": "Acto", "fontStyle": "UltraBlack", "size": 70, "outline": 6.0, "outlineJoin": "miter"}))
+        .unwrap();
+    s.execute("captions.stylePreset.save", json!({"track": "C1", "name": "Mine"})).unwrap();
+    let saved = s.caption_style_presets.find("Mine").unwrap();
+    let file = dir.join("mine.fcstyle");
+    let r = s.execute("captions.stylePreset.export", json!({"path": file.to_string_lossy(), "names": ["Mine"]})).unwrap();
+    assert_eq!(r["names"], json!(["Mine"]));
+    s.execute("captions.stylePreset.delete", json!({"name": "Mine"})).unwrap();
+    assert!(s.caption_style_presets.find("Mine").is_none());
+    let r = s.execute("captions.stylePreset.importFile", json!({"path": file.to_string_lossy()})).unwrap();
+    assert_eq!(r["kind"], json!("filmcraft"));
+    assert_eq!(s.caption_style_presets.find("Mine"), Some(saved), "every field comes back");
+    assert!(s.execute("captions.stylePreset.export", json!({"path": file.to_string_lossy(), "names": ["Nope"]})).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}

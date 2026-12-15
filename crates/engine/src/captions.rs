@@ -690,6 +690,24 @@ pub fn commands() -> Vec<CommandSpec> {
             Ok(json!({"name": name, "deleted": true}))
         }),
         spec(
+            "captions.stylePreset.export",
+            "Export Caption Style Presets…",
+            &[],
+            None,
+            r#"{"path":str,"names":[str]? (default: every preset)} writes a FilmCraft caption style file (.fcstyle); Premiere does not open it"#,
+            always,
+            export_style_presets,
+        ),
+        spec(
+            "captions.stylePreset.importFile",
+            "Import Caption Style File…",
+            &[],
+            None,
+            r#"{"path":str,"track":id|"C1"? (the first style also goes on this track)} a FilmCraft .fcstyle (every field) or a Premiere .prtextstyle (font and size)"#,
+            always,
+            import_style_file,
+        ),
+        spec(
             "captions.stylePreset.importPremiere",
             "Import Premiere Text Style…",
             &[],
@@ -1039,6 +1057,68 @@ pub(crate) fn import_premiere_style(s: &mut Session, p: &Value) -> Result<Value>
         "name": name.trim(), "font": st.font, "fontStyle": st.font_style, "premiereSize": st.size,
         "track": applied, "notRead": crate::prtextstyle::PremiereTextStyle::not_read(),
     }))
+}
+
+/// Export Caption Style Presets…: the named presets (all without `names`) with every stored field, in the same
+/// format as the preset library, so Import Caption Style File… restores them exactly. Not a Premiere file.
+fn export_style_presets(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "captions.stylePreset.export";
+    let path = str_p(p, "path").ok_or_else(|| bad(CMD, "need `path`"))?.to_string();
+    let all = s.caption_style_presets.all();
+    let picked: Vec<CaptionStylePreset> = match p.get("names").and_then(Value::as_array) {
+        Some(names) => {
+            let names: Vec<&str> = names.iter().filter_map(Value::as_str).collect();
+            if let Some(missing) = names.iter().find(|n| !all.iter().any(|x| x.name == **n)) {
+                return Err(bad(CMD, format!("no caption style preset named `{missing}`")));
+            }
+            all.iter().filter(|x| names.contains(&x.name.as_str())).cloned().collect()
+        }
+        None => all.to_vec(),
+    };
+    if picked.is_empty() {
+        return Err(bad(CMD, "there are no caption style presets to export; save a style as a preset first"));
+    }
+    let bytes = style_preset_file_bytes(&picked).map_err(|e| bad(CMD, e))?;
+    s.services.write_file(&path, &bytes).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    Ok(json!({"path": path, "names": picked.iter().map(|x| x.name.clone()).collect::<Vec<_>>()}))
+}
+
+/// Import Caption Style File…: a FilmCraft `.fcstyle` (every style in it, with every field) or a Premiere
+/// `.prtextstyle` ([`import_premiere_style`]). With `track`, the first style also becomes that track's style.
+fn import_style_file(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "captions.stylePreset.importFile";
+    let path = str_p(p, "path").ok_or_else(|| bad(CMD, "need `path`"))?.to_string();
+    if let Ok(size) = s.services.file_size(&path)
+        && size > MAX_STYLE_PRESET_FILE_BYTES.max(crate::prtextstyle::MAX_BYTES as u64)
+    {
+        return Err(bad(CMD, format!("{path}: the file is too large for a style file")));
+    }
+    let bytes = s.services.read_file(&path).map_err(|e| EngineError::Other(format!("{path}: {e}")))?;
+    let premiere = std::path::Path::new(&path).extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("prtextstyle"))
+        || String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).contains("<PremiereData");
+    if premiere {
+        let mut r = import_premiere_style(s, p)?;
+        r["names"] = json!([r["name"].clone()]);
+        r["kind"] = json!("premiere");
+        return Ok(r);
+    }
+    let presets = parse_style_presets(&bytes).map_err(|e| bad(CMD, format!("{path}: not a FilmCraft caption style file ({e})")))?;
+    if presets.is_empty() {
+        return Err(bad(CMD, format!("{path}: the file holds no styles")));
+    }
+    for preset in &presets {
+        s.caption_style_presets.save(&preset.name, preset.style.clone()).map_err(|e| bad(CMD, e))?;
+    }
+    let track = s.active_sequence().and_then(|_| track_param(s, p)).filter(|_| p.get("track").is_some());
+    if let Some(tid) = track {
+        let style = presets[0].style.clone();
+        s.edit_sequence("Import Caption Style", move |q, _, _| {
+            let t = q.caption_track_mut(tid).ok_or_else(|| bad(CMD, "no such caption track"))?;
+            t.style = style;
+            Ok(())
+        })?;
+    }
+    Ok(json!({"kind": "filmcraft", "names": presets.iter().map(|x| x.name.clone()).collect::<Vec<_>>(), "track": track.map(|t| t.0)}))
 }
 
 #[cfg(test)]

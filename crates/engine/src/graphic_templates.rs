@@ -997,6 +997,9 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
             set(&mut layer, "stroke", ParamValue::Bool(true));
             set(&mut layer, "stroke_color", ParamValue::Color(col(st.outline_color)));
             set(&mut layer, "stroke_width", ParamValue::Float(st.outline as f64 * k));
+            // the outline's corners and miter limit carry over, so sharp caption outlines stay sharp
+            set(&mut layer, "stroke_join", ParamValue::Choice(st.outline_join.min(2)));
+            set(&mut layer, "stroke_miter_limit", ParamValue::Float(f64::from(st.miter_limit)));
         }
         if !runs.is_empty() {
             layer.layer = Some(Box::new(LayerExtra { runs, ..Default::default() }));
@@ -1015,7 +1018,7 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
         st.caption_selection.clear();
         Ok(())
     })?;
-    Ok(json!({"clips": clips, "upgraded": jobs.len()}))
+    Ok(json!({"clips": clips, "upgraded": jobs.len(), "captionsRemoved": jobs.len()}))
 }
 
 fn upgrade_to_source(s: &mut Session, p: &Value) -> Result<Value> {

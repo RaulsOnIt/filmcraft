@@ -753,3 +753,33 @@ fn premiere_text_style_imports_and_restyles_upgraded_captions_together() {
     assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Effects ▸ Import Presets with a Premiere text style imports it as a caption style, not "no preset found".
+#[test]
+fn import_presets_takes_a_premiere_text_style_as_a_caption_style() {
+    let dir = std::env::temp_dir().join(format!("fc-prtext-route-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = demo();
+    s.caption_style_presets.set_dir(&dir);
+    let file = dir.join("style.prtextstyle");
+    std::fs::write(&file, crate::prtextstyle::tests::style_file("Routed", "Acto-Bold", 60.0)).unwrap();
+    let r = s.execute("presets.import", json!({"path": file.to_string_lossy()})).unwrap();
+    assert_eq!(r["textStyle"], json!(true), "{r}");
+    assert_eq!(s.caption_style_presets.find("Routed").map(|st| st.font), Some("Acto".to_string()));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Upgrade Caption to Graphic keeps a sharp (mitred) outline sharp.
+#[test]
+fn upgrading_a_caption_keeps_its_outline_corners() {
+    let mut s = demo();
+    s.execute("captions.add", json!({"text": "Sharp", "seconds": 600, "durationSeconds": 2})).unwrap();
+    s.execute("captions.setStyle", json!({"track": "C1", "outline": 4.0, "outlineJoin": "miter", "miterLimit": 3.0})).unwrap();
+    let id = s.active_sequence().unwrap().caption_tracks[0].captions.iter().find(|c| c.text == "Sharp").unwrap().id.0;
+    let up = s.execute("graphics.upgradeCaption", json!({"captions": [id]})).unwrap();
+    let clip = ClipId(up["clips"][0].as_u64().unwrap());
+    let q = s.active_sequence().unwrap();
+    let e = q.find_item(clip).unwrap().1.effects.iter().find(|e| e.params.contains_key("stroke_join")).cloned().unwrap();
+    assert_eq!(e.params["stroke_join"].value, filmcraft_project::ParamValue::Choice(0), "miter");
+    assert_eq!(e.params["stroke_miter_limit"].value, filmcraft_project::ParamValue::Float(3.0));
+}

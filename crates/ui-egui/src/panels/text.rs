@@ -140,8 +140,9 @@ pub fn caption_selected(app: &FilmcraftApp) -> bool {
 }
 
 /// The Properties panel for the first selected caption (#1846): its text and in/out timecodes,
-/// edited with the same `captions.*` commands as the Captions tab. The style belongs to the caption
-/// track and stays in the Captions tab.
+/// edited with the same `captions.*` commands as the Captions tab, and under them the caption
+/// track's style (font, size, colours, outline, position), which applies to every caption on the
+/// track, so a caption is styled without upgrading it to a graphic.
 pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
     use craft::behavior::EditEvent;
     use craft::timeline::{TimeFormat, ui::TimecodeField};
@@ -161,6 +162,7 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
     let (rate, df) = (seq.settings.frame_rate, seq.settings.drop_frame);
     let tc = |x: filmcraft_time::Tick| format_time(x, rate, df, TimeDisplay::Timecode, 48_000);
     let mut actions: Vec<(String, Value)> = Vec::new();
+    let mut style_actions: Vec<(String, Value)> = Vec::new();
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt("props-caption"));
     // An inspector leaves its inset to its host: the docked Properties pads it by the panel padding, as the clip and
     // graphic Properties do and as production kept the caption's header and rows in from the panel's edges.
@@ -207,9 +209,21 @@ pub fn caption_properties(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect)
                     Text::new(duration.clone()).role(TypeRole::Mono).show(ui);
                 });
             });
+            if let Some(tr) = seq.caption_tracks.get(track_idx) {
+                Text::new(tl!("Track Style")).role(TypeRole::Title).show(ui);
+                let others = app.session.state.caption_selection.len().saturating_sub(1);
+                let note = if others > 0 {
+                    tlf!("Applies to every caption on C{n}, including the {others} other selected", n = track_idx + 1, others)
+                } else {
+                    tlf!("Applies to every caption on C{n}", n = track_idx + 1)
+                };
+                Text::new(note).shade(craft::ui::display::Shade::Muted).show(ui);
+                style_actions = captions::track_style_controls(app, ui, tr);
+            }
         });
     });
     run(app, ui, actions);
+    captions::run_track_style(app, ui, style_actions);
 }
 
 fn run(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {

@@ -259,6 +259,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
             actions.extend(pending.borrow_mut().drain(..));
         });
     actions.extend(footer_actions);
+    run_style_actions(app, ui, actions);
+}
+
+/// Runs style strip actions: its own (open the Save Preset form, pick a Premiere style) and commands.
+fn run_style_actions(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
     let (save, actions): (Vec<_>, Vec<_>) = actions.into_iter().partition(|(cmd, _)| cmd == OPEN_PRESET_SAVE);
     if let Some((_, p)) = save.into_iter().next_back() {
         open_preset_save(app, ui.ctx(), p["track"].as_u64().unwrap_or_default());
@@ -268,6 +273,23 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: Rect) {
         open_premiere_import(app, p["track"].as_u64().unwrap_or_default());
     }
     run(app, ui, actions);
+}
+
+/// The caption track's style controls for the Properties panel (a selected caption shows its track's style there,
+/// as in the Captions tab, without upgrading it to a graphic). Returns the actions to run with [`run_track_style`].
+pub(crate) fn track_style_controls(app: &FilmcraftApp, ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack) -> Vec<(String, Value)> {
+    let menu = StyleMenu {
+        presets: app.session.caption_style_presets.all().iter().map(|preset| preset.name.clone()).collect(),
+        can_paste: app.session.caption_style_clipboard.is_some(),
+    };
+    let mut actions = Vec::new();
+    style_strip(ui, tr, &menu, &mut actions);
+    actions
+}
+
+/// Runs what [`track_style_controls`] returned.
+pub(crate) fn run_track_style(app: &mut FilmcraftApp, ui: &egui::Ui, actions: Vec<(String, Value)>) {
+    run_style_actions(app, ui, actions);
 }
 
 /// The style strip's own action: open the Save Caption Style Preset form for a track.
@@ -509,6 +531,20 @@ fn outline_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, act
         {
             actions.push(("captions.setStyle".into(), json!({"track": track, "outline": after})));
         }
+    }
+    // corners: sharp (mitred, as Premiere's default stroke), round or bevelled
+    let joins: Vec<Entry<String>> = [("miter", tl!("Sharp corners")), ("round", tl!("Round corners")), ("bevel", tl!("Bevelled corners"))]
+        .map(|(k, l)| Entry::new(k.to_string(), l))
+        .into();
+    let current = ["miter", "round", "bevel"].get(st.outline_join as usize).copied().unwrap_or("round").to_string();
+    if let Some(join) = Select::new(tl!("Outline corners"), Bind::given(current.clone()), &joins)
+        .enabled(enabled)
+        .automation_key("text.captions.style.outlineJoin")
+        .show(ui)
+        .value()
+        && *join != current
+    {
+        actions.push(("captions.setStyle".into(), json!({"track": track, "outlineJoin": join})));
     }
     let [r, g, b, a] = st.outline_color;
     let channel = |v: u8| f32::from(v) / 255.0;

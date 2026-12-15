@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 use craft_asr::transcribe::{self as asr, Options, SpeechError, Transcriber};
 use filmcraft_edit as edit;
 use filmcraft_edit::transcript::{self as tx, CaptionRules, SeqWord};
+use filmcraft_project::transcript::Word;
 use filmcraft_project::{CaptionFormat, CaptionTrack, ClipId, ItemId, ItemKind, Project, TrackId, Transcript};
 use filmcraft_time::{TICKS_PER_SECOND, Tick, TimeRange};
 
@@ -1326,6 +1327,67 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": item.0, "words": n}))
 }
 
+/// Replace words `from..=to` of the sequence transcript with `text` (Transcript ▸ Edit Text…):
+/// one word corrects it and keeps its time; several words share the time of the words they
+/// replace, so typing an extra word adds it; empty text deletes the words. The media is not cut
+/// (Extract and Lift do that) and existing captions are left as they are: Create Captions uses the
+/// edited words. The change is written to the media item's transcript, as one undo step.
+fn edit_words(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "transcript.editWords";
+    let words = sequence_words(s);
+    let from = u64_p(p, "from").ok_or_else(|| bad(CMD, "`from` (word index) is required"))? as usize;
+    let to = u64_p(p, "to").map_or(from, |t| t as usize);
+    let (from, to) = (from.min(to), from.max(to));
+    let (Some(first), Some(last)) = (words.get(from), words.get(to)) else {
+        return Err(bad(CMD, "no such word"));
+    };
+    let item = first.item;
+    let picked = &words[from..=to];
+    if picked.iter().any(|w| w.item != item) || picked.windows(2).any(|w| w[1].index != w[0].index + 1) {
+        return Err(bad(CMD, "select words of one clip to edit them together"));
+    }
+    let text = str_p(p, "text").ok_or_else(|| bad(CMD, "`text` is required"))?;
+    if text.len() > 64 * 1024 {
+        return Err(bad(CMD, "the text is too long"));
+    }
+    let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
+    let (a, b) = (first.index, last.index);
+    let old = s.project.transcripts.get(&item).cloned().ok_or_else(|| bad(CMD, "the clip has no transcript"))?;
+    let mut t = (*old).clone();
+    if b >= t.words.len() {
+        return Err(bad(CMD, "no such word"));
+    }
+    let start = t.words[a].start;
+    let end = t.words[b].end.max(start);
+    let speaker = t.words[a].speaker;
+    let n = tokens.len().max(1) as i64;
+    let span = end.0 - start.0;
+    let new_words: Vec<Word> = tokens
+        .iter()
+        .enumerate()
+        .map(|(i, tok)| {
+            let i = i as i64;
+            let mut w = Word::new(tok.clone(), Tick(start.0 + span * i / n), Tick(start.0 + span * (i + 1) / n));
+            w.speaker = speaker;
+            w
+        })
+        .collect();
+    let added = new_words.len();
+    t.words.splice(a..=b, new_words);
+    t.normalize();
+    t.check().map_err(|e| bad(CMD, e))?;
+    let label = match (b - a + 1, added) {
+        (_, 0) => "Delete Transcript Words",
+        (1, 1) => "Correct Transcript Word",
+        _ => "Edit Transcript Text",
+    };
+    s.edit(label, move |pr, _| {
+        pr.transcripts.insert(item, Arc::new(t));
+        Ok(())
+    })?;
+    Ok(json!({"item": item.0, "replaced": b - a + 1, "words": added}))
+}
+
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> = match ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
         Some(v) => v.into_iter().filter_map(|i| media_item(s, i)).collect(),
@@ -1790,6 +1852,15 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"item":id,"transcript":{"language":str,"speakers":[{"name":str}],"words":[{"text":str,"start":tick,"end":tick,"speaker":n?}]}}"#,
             always,
             set,
+            true,
+        ),
+        spec(
+            "transcript.editWords",
+            "Edit Transcript Text…",
+            &[],
+            r#"{"from":word,"to":word?,"text":str (one word corrects it; more words share its time; empty deletes)}"#,
+            has_transcript,
+            edit_words,
             true,
         ),
         spec("transcript.delete", "Delete Transcript", &["Sequence", "Transcript"], r#"{"items":[id]?}"#, has_transcripts, delete, true),

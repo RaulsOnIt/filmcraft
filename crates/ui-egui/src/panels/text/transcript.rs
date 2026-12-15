@@ -120,6 +120,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     }
     let mut range = selected.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
     let mut actions = Vec::new();
+    let mut edit_words: Option<(usize, usize)> = None;
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {
             // Select Find Box focuses the shown tab's search field by the Text panel's find key.
@@ -148,6 +149,17 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             })
             .collect();
             BarItems::new(items).show(ui);
+            // Edit Text…: correct, add or delete the selected words (the media is not cut)
+            if craft::ui::buttons::Button::new(tl!("Edit Text…"))
+                .tooltip(tl!("Correct, add or delete the selected words"))
+                .enabled(range.is_some())
+                .automation_key("text.transcript.editWords")
+                .show(ui)
+                .clicked()
+                && let Some(r) = range.as_ref()
+            {
+                edit_words = Some((*r.first(), *r.last()));
+            }
         });
         let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
         let current = content.word_at(app.session.playhead());
@@ -206,4 +218,51 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         });
     });
     super::run(app, ui, actions);
+    if let Some((from, to)) = edit_words {
+        let text = words.get(from..=to).map(|w| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
+        open_edit_words(app, ui.ctx(), from, to, text);
+    }
+}
+
+/// The Edit Transcript Text form for words `from..=to` of the sequence transcript, in the document it was opened in.
+/// Automation keys `text.transcript.edit.text`, `.ok`, `.cancel`.
+fn open_edit_words(app: &mut FilmcraftApp, ctx: &egui::Context, from: usize, to: usize, text: String) {
+    use crate::panels::command_forms::{self, Accepted, ActionDone, FormOwner};
+    use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
+
+    struct EditWords {
+        from: usize,
+        to: usize,
+        epoch: u64,
+    }
+    impl FormOwner for EditWords {
+        fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
+            if app.session.document_epoch == self.epoch { ActionDone::Stay } else { ActionDone::Close }
+        }
+        fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
+            if app.session.document_epoch != self.epoch {
+                return Accepted::Close;
+            }
+            let text = result.fields.text("text").unwrap_or_default().to_owned();
+            match app.session.execute("transcript.editWords", json!({"from": self.from, "to": self.to, "text": text})) {
+                Ok(_) => {
+                    // the word indices after the edit are not the selected ones any more
+                    app.ui.transcript_sel = None;
+                    Accepted::Close
+                }
+                Err(e) => Accepted::Refused(e.to_string()),
+            }
+        }
+    }
+    let form = HostedParamDialog::new(ctx, "text.transcript.edit", DialogFields::new(), move |_| {
+        ParamDialog::new(
+            "text.transcript.edit",
+            tl!("Edit Transcript Text"),
+            vec![Param::new("text", tl!("Words (leave empty to delete them)"), ParamKind::text(text.as_str()))],
+        )
+        .ok_label(tl!("Apply").into())
+    });
+    if let Err(e) = command_forms::open(app, ctx, form, Box::new(EditWords { from, to, epoch: app.session.document_epoch })) {
+        app.ui.status = e;
+    }
 }

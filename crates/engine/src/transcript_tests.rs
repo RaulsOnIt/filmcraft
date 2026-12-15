@@ -941,3 +941,31 @@ impl MediaSource for UnsupportedVideoWithAudio {
         self.inner.audio(start, frames, sample_rate)
     }
 }
+
+/// Edit Transcript Text: a word is corrected in place, extra typed words share the replaced
+/// word's time, empty text deletes; each edit is one undo step and the media is not cut.
+#[test]
+fn transcript_words_are_corrected_added_and_deleted() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let clips = s.active_sequence().unwrap().audio_tracks[0].items.len();
+    let before = s.project.transcripts[&item].words[2].clone();
+
+    s.execute("transcript.editWords", json!({"from": 2, "text": "mondo."})).unwrap();
+    assert_eq!(words(&mut s), ["Hello", "um", "mondo.", "Second", "speaker", "here."]);
+    let fixed = &s.project.transcripts[&item].words[2];
+    assert_eq!((fixed.start, fixed.end), (before.start, before.end), "a corrected word keeps its time");
+
+    s.execute("transcript.editWords", json!({"from": 0, "text": "Hello there"})).unwrap();
+    assert_eq!(words(&mut s)[..3], ["Hello", "there", "um"]);
+    let w = &s.project.transcripts[&item].words;
+    assert!(w[0].end <= w[1].start && w[1].start > w[0].start, "the added word follows inside the old word's time");
+
+    s.execute("transcript.editWords", json!({"from": 2, "to": 2, "text": ""})).unwrap();
+    assert!(!words(&mut s).contains(&"um".to_string()), "empty text deletes the word");
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[0].items.len(), clips, "the media is not cut");
+
+    s.execute("edit.undo", json!({})).unwrap();
+    assert!(words(&mut s).contains(&"um".to_string()), "one undo step brings the word back");
+    assert!(s.execute("transcript.editWords", json!({"from": 99, "text": "x"})).is_err());
+}

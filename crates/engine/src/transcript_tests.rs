@@ -969,3 +969,28 @@ fn transcript_words_are_corrected_added_and_deleted() {
     assert!(words(&mut s).contains(&"um".to_string()), "one undo step brings the word back");
     assert!(s.execute("transcript.editWords", json!({"from": 99, "text": "x"})).is_err());
 }
+
+/// A paragraph edited as text: punctuation changed, a word added and one removed; the words that did not change
+/// keep their exact times and the media is not cut.
+#[test]
+fn an_edited_paragraph_keeps_the_times_of_unchanged_words() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    let clips = s.active_sequence().unwrap().audio_tracks[0].items.len();
+    let old = s.project.transcripts[&item].words.clone();
+    // paragraph 1: "Hello um world." → "Hello, big world"
+    s.execute("transcript.editWords", json!({"from": 0, "to": 2, "text": "Hello, big world"})).unwrap();
+    assert_eq!(words(&mut s), ["Hello,", "big", "world", "Second", "speaker", "here."]);
+    let new = &s.project.transcripts[&item].words;
+    assert_eq!((new[1].start, new[1].end), (old[1].start, old[1].end), "a replaced word takes the old word's time");
+    for (n, o) in new[3..].iter().zip(&old[3..]) {
+        assert_eq!((n.start, n.end), (o.start, o.end), "untouched words keep their time");
+    }
+    assert!(new.windows(2).all(|w| w[0].end <= w[1].start), "ordered, not overlapping");
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[0].items.len(), clips, "no media cut");
+    // the same text again changes nothing and adds no undo step
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.editWords", json!({"from": 0, "to": 2, "text": "Hello, big world"})).unwrap();
+    assert_eq!(r["changed"], json!(false));
+    assert_eq!(s.history.undo.len(), undo);
+}

@@ -120,7 +120,11 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     }
     let mut range = selected.filter(|(a, b)| *a < words.len() && *b < words.len()).map(|(anchor, end)| WordRange::new(anchor, end));
     let mut actions = Vec::new();
-    let mut edit_words: Option<(usize, usize)> = None;
+    let mut commit: Option<(usize, usize, String)> = None;
+    let epoch = app.session.document_epoch;
+    if app.ui.transcript_edit.as_ref().is_some_and(|e| e.epoch != epoch) {
+        app.ui.transcript_edit = None;
+    }
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {
             // Select Find Box focuses the shown tab's search field by the Text panel's find key.
@@ -149,17 +153,6 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             })
             .collect();
             BarItems::new(items).show(ui);
-            // Edit Text…: correct, add or delete the selected words (the media is not cut)
-            if craft::ui::buttons::Button::new(tl!("Edit Text…"))
-                .tooltip(tl!("Correct, add or delete the selected words"))
-                .enabled(range.is_some())
-                .automation_key("text.transcript.editWords")
-                .show(ui)
-                .clicked()
-                && let Some(r) = range.as_ref()
-            {
-                edit_words = Some((*r.first(), *r.last()));
-            }
         });
         let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
         let current = content.word_at(app.session.playhead());
@@ -198,12 +191,59 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                             state: if highlights.get(i).copied().unwrap_or(false) { WordState::Match } else { WordState::Normal },
                         })
                         .collect();
+                    // a double-clicked paragraph is edited as text in place: typing, punctuation, copy and paste;
+                    // Enter or clicking away applies it, Escape leaves it as it was
+                    if let Some(edit) = app.ui.transcript_edit.as_mut().filter(|e| e.paragraph == pi) {
+                        let take = std::mem::take(&mut edit.focus);
+                        let mut field = TextField::new(tl!("Transcript paragraph"), Bind::bound(&mut edit.draft))
+                            .wraps()
+                            .submits()
+                            .submit_key(craft::ui::primitives::SubmitKey::Enter)
+                            .automation_key(format!("text.transcript.paragraph.{pi}.edit"));
+                        if take {
+                            // the opened editor takes the focus in the pass it opens, caret ready for typing
+                            field = field.request_focus(craft::ui::runtime::focus::FocusRequest::Take);
+                        }
+                        let field = field.show(ui);
+                        use craft::behavior::EditEvent;
+                        // Escape ends the field's typing without a commit (a Cancel), or reaches us when it had none
+                        let escaped = field.events.iter().any(|e| matches!(e, EditEvent::Cancel { .. })) || ui.input(|i| i.key_pressed(egui::Key::Escape));
+                        let committed = field.events.iter().any(|e| matches!(e, EditEvent::Commit { .. } | EditEvent::Set { .. }));
+                        let done = committed || field.response.lost_focus();
+                        if escaped && !committed {
+                            app.ui.transcript_edit = None;
+                        } else if done {
+                            commit = Some((edit.from, edit.to, edit.draft.clone()));
+                            app.ui.transcript_edit = None;
+                        }
+                        return;
+                    }
                     let out = WordRun::new(tl!("Transcript words"), &run, Bind::bound(&mut range))
                         .current(current)
                         .automation_key(format!("text.transcript.paragraph.{pi}"))
                         // production's word keys, by the word's place in the whole transcript
                         .word_keys("text.transcript.word")
                         .show(ui);
+                    // the words take the clicks themselves: two clicks on the run within half a second are a double-click
+                    let rect = out.edit.response.rect;
+                    let (clicked, now) = ui.input(|i| (i.pointer.any_click() && i.pointer.interact_pos().is_some_and(|p| rect.contains(p)), i.time));
+                    let last_click = egui::Id::unique("text.transcript.lastClick");
+                    let double = clicked && ui.data(|d| d.get_temp::<(usize, f64)>(last_click)).is_some_and(|(p, t)| p == pi && now - t <= 0.5);
+                    if clicked {
+                        // a double-click starts a new pair
+                        ui.data_mut(|d| {
+                            if double {
+                                d.remove::<(usize, f64)>(last_click);
+                            } else {
+                                d.insert_temp(last_click, (pi, now));
+                            }
+                        });
+                    }
+                    if double && !paragraph.is_empty() {
+                        let text = paragraph.clone().map(|i| words[i].text.as_str()).collect::<Vec<_>>().join(" ");
+                        app.ui.transcript_edit =
+                            Some(crate::state::TranscriptEdit { paragraph: pi, from: paragraph.start, to: paragraph.end - 1, draft: text, epoch, focus: true });
+                    }
                     match out.edit.value() {
                         Some(Some(picked)) => {
                             app.ui.transcript_sel = Some((picked.anchor, picked.end));
@@ -217,52 +257,10 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             }
         });
     });
+    if let Some((from, to, text)) = commit {
+        actions.push(("transcript.editWords".into(), json!({"from": from, "to": to, "text": text})));
+        // word indices after the edit are not the selected ones any more
+        app.ui.transcript_sel = None;
+    }
     super::run(app, ui, actions);
-    if let Some((from, to)) = edit_words {
-        let text = words.get(from..=to).map(|w| w.iter().map(|w| w.text.as_str()).collect::<Vec<_>>().join(" ")).unwrap_or_default();
-        open_edit_words(app, ui.ctx(), from, to, text);
-    }
-}
-
-/// The Edit Transcript Text form for words `from..=to` of the sequence transcript, in the document it was opened in.
-/// Automation keys `text.transcript.edit.text`, `.ok`, `.cancel`.
-fn open_edit_words(app: &mut FilmcraftApp, ctx: &egui::Context, from: usize, to: usize, text: String) {
-    use crate::panels::command_forms::{self, Accepted, ActionDone, FormOwner};
-    use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind, ParamResult};
-
-    struct EditWords {
-        from: usize,
-        to: usize,
-        epoch: u64,
-    }
-    impl FormOwner for EditWords {
-        fn each_pass(&mut self, app: &mut FilmcraftApp, _: &egui::Context, _: &mut HostedParamDialog) -> ActionDone {
-            if app.session.document_epoch == self.epoch { ActionDone::Stay } else { ActionDone::Close }
-        }
-        fn accept(&mut self, app: &mut FilmcraftApp, _: &egui::Context, result: &ParamResult) -> Accepted {
-            if app.session.document_epoch != self.epoch {
-                return Accepted::Close;
-            }
-            let text = result.fields.text("text").unwrap_or_default().to_owned();
-            match app.session.execute("transcript.editWords", json!({"from": self.from, "to": self.to, "text": text})) {
-                Ok(_) => {
-                    // the word indices after the edit are not the selected ones any more
-                    app.ui.transcript_sel = None;
-                    Accepted::Close
-                }
-                Err(e) => Accepted::Refused(e.to_string()),
-            }
-        }
-    }
-    let form = HostedParamDialog::new(ctx, "text.transcript.edit", DialogFields::new(), move |_| {
-        ParamDialog::new(
-            "text.transcript.edit",
-            tl!("Edit Transcript Text"),
-            vec![Param::new("text", tl!("Words (leave empty to delete them)"), ParamKind::text(text.as_str()))],
-        )
-        .ok_label(tl!("Apply").into())
-    });
-    if let Err(e) = command_forms::open(app, ctx, form, Box::new(EditWords { from, to, epoch: app.session.document_epoch })) {
-        app.ui.status = e;
-    }
 }

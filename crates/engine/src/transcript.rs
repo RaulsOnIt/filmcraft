@@ -1327,65 +1327,153 @@ fn set(s: &mut Session, p: &Value) -> Result<Value> {
     Ok(json!({"item": item.0, "words": n}))
 }
 
-/// Replace words `from..=to` of the sequence transcript with `text` (Transcript ▸ Edit Text…):
-/// one word corrects it and keeps its time; several words share the time of the words they
-/// replace, so typing an extra word adds it; empty text deletes the words. The media is not cut
-/// (Extract and Lift do that) and existing captions are left as they are: Create Captions uses the
-/// edited words. The change is written to the media item's transcript, as one undo step.
+/// Replace words `from..=to` of the sequence transcript with `text`: the Transcript tab's paragraph edited in place.
+/// The new text is split into words and lined up with the old ones (as a text diff): a word that did not change keeps
+/// its exact time, a changed word (`ciao,` → `ciao`) takes the time of the word it replaces, an added word takes part
+/// of its neighbour's time, and a removed word drops out. Words go back to each media item's own transcript, so a
+/// correction shows wherever that media is used. The media is not cut (Extract and Lift do that) and existing
+/// captions are left as they are: Create Captions uses the edited words. One undo step.
 fn edit_words(s: &mut Session, p: &Value) -> Result<Value> {
     const CMD: &str = "transcript.editWords";
     let words = sequence_words(s);
     let from = u64_p(p, "from").ok_or_else(|| bad(CMD, "`from` (word index) is required"))? as usize;
     let to = u64_p(p, "to").map_or(from, |t| t as usize);
     let (from, to) = (from.min(to), from.max(to));
-    let (Some(first), Some(last)) = (words.get(from), words.get(to)) else {
+    if to >= words.len() {
         return Err(bad(CMD, "no such word"));
-    };
-    let item = first.item;
-    let picked = &words[from..=to];
-    if picked.iter().any(|w| w.item != item) || picked.windows(2).any(|w| w[1].index != w[0].index + 1) {
-        return Err(bad(CMD, "select words of one clip to edit them together"));
     }
     let text = str_p(p, "text").ok_or_else(|| bad(CMD, "`text` is required"))?;
-    if text.len() > 64 * 1024 {
+    if text.len() > 256 * 1024 {
         return Err(bad(CMD, "the text is too long"));
     }
-    let tokens: Vec<String> = text.split_whitespace().map(str::to_string).collect();
-    let (a, b) = (first.index, last.index);
-    let old = s.project.transcripts.get(&item).cloned().ok_or_else(|| bad(CMD, "the clip has no transcript"))?;
-    let mut t = (*old).clone();
-    if b >= t.words.len() {
-        return Err(bad(CMD, "no such word"));
+    let picked = &words[from..=to];
+    // each (item, word) once, and each item's words a run of its transcript, so they can be replaced in place
+    let mut seen = std::collections::HashSet::new();
+    if !picked.iter().all(|w| seen.insert((w.item, w.index))) {
+        return Err(bad(CMD, "these words show the same media twice; edit one of its uses"));
     }
-    let start = t.words[a].start;
-    let end = t.words[b].end.max(start);
-    let speaker = t.words[a].speaker;
-    let n = tokens.len().max(1) as i64;
-    let span = end.0 - start.0;
-    let new_words: Vec<Word> = tokens
-        .iter()
-        .enumerate()
-        .map(|(i, tok)| {
-            let i = i as i64;
-            let mut w = Word::new(tok.clone(), Tick(start.0 + span * i / n), Tick(start.0 + span * (i + 1) / n));
-            w.speaker = speaker;
-            w
-        })
-        .collect();
-    let added = new_words.len();
-    t.words.splice(a..=b, new_words);
-    t.normalize();
-    t.check().map_err(|e| bad(CMD, e))?;
-    let label = match (b - a + 1, added) {
-        (_, 0) => "Delete Transcript Words",
-        (1, 1) => "Correct Transcript Word",
-        _ => "Edit Transcript Text",
-    };
-    s.edit(label, move |pr, _| {
-        pr.transcripts.insert(item, Arc::new(t));
+    let mut olds: Vec<(ItemId, Word)> = Vec::with_capacity(picked.len());
+    let mut runs: std::collections::BTreeMap<ItemId, (usize, usize)> = std::collections::BTreeMap::new();
+    for w in picked {
+        let t = s.project.transcripts.get(&w.item).ok_or_else(|| bad(CMD, "a clip has no transcript"))?;
+        let word = t.words.get(w.index).cloned().ok_or_else(|| bad(CMD, "no such word"))?;
+        olds.push((w.item, word));
+        let r = runs.entry(w.item).or_insert((w.index, w.index));
+        r.0 = r.0.min(w.index);
+        r.1 = r.1.max(w.index);
+    }
+    for (item, (a, b)) in &runs {
+        if olds.iter().filter(|(i, _)| i == item).count() != b - a + 1 {
+            return Err(bad(CMD, "these words are not one run of the clip's transcript"));
+        }
+    }
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    let placed = align(&olds, &tokens);
+    let changed = placed.len() != olds.len() || placed.iter().zip(&olds).any(|((_, n), (_, o))| n.text != o.text || n.start != o.start || n.end != o.end);
+    if !changed {
+        return Ok(json!({"changed": false}));
+    }
+    let mut next: Vec<(ItemId, Arc<Transcript>)> = Vec::new();
+    for (item, (a, b)) in &runs {
+        let mut t = (**s.project.transcripts.get(item).ok_or_else(|| bad(CMD, "a clip has no transcript"))?).clone();
+        let mine: Vec<Word> = placed.iter().filter(|(i, _)| i == item).map(|(_, w)| w.clone()).collect();
+        t.words.splice(*a..=*b, mine);
+        t.normalize();
+        t.check().map_err(|e| bad(CMD, e))?;
+        next.push((*item, Arc::new(t)));
+    }
+    let (before, after) = (olds.len(), placed.len());
+    s.edit("Edit Transcript Text", move |pr, _| {
+        for (item, t) in next {
+            pr.transcripts.insert(item, t);
+        }
         Ok(())
     })?;
-    Ok(json!({"item": item.0, "replaced": b - a + 1, "words": added}))
+    Ok(json!({"changed": true, "words": after, "was": before}))
+}
+
+/// Lines `tokens` up with the old words by a longest-common-subsequence diff. Unchanged words keep their item and
+/// time; between two kept words, the replaced words' time is shared by the new ones (one for one when the counts
+/// match); new words with nothing replaced split the previous word's time (or the next one's at the start).
+fn align(olds: &[(ItemId, Word)], tokens: &[&str]) -> Vec<(ItemId, Word)> {
+    let (n, m) = (olds.len(), tokens.len());
+    // lcs[i][j]: the longest common run of olds[i..] and tokens[j..]
+    let mut lcs = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            lcs[i][j] = if olds[i].1.text == tokens[j] { lcs[i + 1][j + 1] + 1 } else { lcs[i + 1][j].max(lcs[i][j + 1]) };
+        }
+    }
+    let mut out: Vec<(ItemId, Word)> = Vec::with_capacity(m);
+    let (mut i, mut j) = (0, 0);
+    let (mut gap_old, mut gap_new): (Vec<usize>, Vec<usize>) = (Vec::new(), Vec::new());
+    let flush = |out: &mut Vec<(ItemId, Word)>, gap_old: &mut Vec<usize>, gap_new: &mut Vec<usize>, next_old: Option<usize>| {
+        let news: Vec<&str> = gap_new.drain(..).map(|j| tokens[j]).collect();
+        let replaced: Vec<&(ItemId, Word)> = gap_old.drain(..).map(|i| &olds[i]).collect();
+        if news.is_empty() {
+            return;
+        }
+        let word = |text: &str, like: &Word, start: i64, end: i64| {
+            let mut w = Word::new(text.to_string(), Tick(start), Tick(end.max(start)));
+            w.speaker = like.speaker;
+            w
+        };
+        if news.len() == replaced.len() {
+            for (text, (item, old)) in news.iter().zip(&replaced) {
+                out.push((*item, word(text, old, old.start.0, old.end.0)));
+            }
+        } else if let (Some((item, first)), Some((_, last))) = (replaced.first(), replaced.last()) {
+            let (start, span, k) = (first.start.0, last.end.0 - first.start.0, news.len() as i64);
+            for (x, text) in news.iter().enumerate() {
+                let x = x as i64;
+                out.push((*item, word(text, first, start + span * x / k, start + span * (x + 1) / k)));
+            }
+        } else if let Some((item, prev)) = out.last_mut().map(|(i, w)| (*i, w)) {
+            // added after a kept word: that word gives up the second half of its time
+            let (start, end) = (prev.start.0, prev.end.0);
+            let mid = start + (end - start) / 2;
+            prev.end = Tick(mid);
+            let like = prev.clone();
+            let (span, k) = (end - mid, news.len() as i64);
+            for (x, text) in news.iter().enumerate() {
+                let x = x as i64;
+                out.push((item, word(text, &like, mid + span * x / k, mid + span * (x + 1) / k)));
+            }
+        } else if let Some(next) = next_old.map(|i| &olds[i]) {
+            // added before the first word: it gives up the first half of its time (the kept word is placed later)
+            let (item, w) = next;
+            let mid = w.start.0 + (w.end.0 - w.start.0) / 2;
+            let (span, k) = (mid - w.start.0, news.len() as i64);
+            for (x, text) in news.iter().enumerate() {
+                let x = x as i64;
+                out.push((*item, word(text, w, w.start.0 + span * x / k, w.start.0 + span * (x + 1) / k)));
+            }
+        }
+    };
+    while i < n || j < m {
+        if i < n && j < m && olds[i].1.text == tokens[j] {
+            flush(&mut out, &mut gap_old, &mut gap_new, Some(i));
+            let (item, w) = &olds[i];
+            let mut w = w.clone();
+            // a kept word after words added before the first word starts where they end
+            if let Some((_, prev)) = out.last()
+                && prev.end > w.start
+            {
+                w.start = prev.end.min(w.end);
+            }
+            out.push((*item, w));
+            i += 1;
+            j += 1;
+        } else if j < m && (i == n || lcs[i][j + 1] >= lcs[i + 1][j]) {
+            gap_new.push(j);
+            j += 1;
+        } else {
+            gap_old.push(i);
+            i += 1;
+        }
+    }
+    flush(&mut out, &mut gap_old, &mut gap_new, None);
+    out
 }
 
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
@@ -1858,7 +1946,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "transcript.editWords",
             "Edit Transcript Text…",
             &[],
-            r#"{"from":word,"to":word?,"text":str (one word corrects it; more words share its time; empty deletes)}"#,
+            r#"{"from":word,"to":word?,"text":str (the words' new text: unchanged words keep their time, added words share a neighbour's, removed words drop out)}"#,
             has_transcript,
             edit_words,
             true,

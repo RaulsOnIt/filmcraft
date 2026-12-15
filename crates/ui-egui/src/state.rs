@@ -663,6 +663,9 @@ pub struct UiState {
     /// shown drops it (`text::transcript::selection`).
     #[serde(skip)]
     pub transcript_sel_of: Option<(u64, Option<filmcraft_project::ItemId>)>,
+    /// Text panel ▸ Transcript: the paragraph being edited as text (double-clicked), with its draft.
+    #[serde(skip)]
+    pub transcript_edit: Option<TranscriptEdit>,
     /// Effect Controls: the keyframe drag in progress, as a time offset.
     #[serde(skip)]
     pub key_drag: filmcraft_time::Tick,
@@ -864,6 +867,7 @@ impl Default for UiState {
             caption_search: String::new(),
             transcript_sel: None,
             transcript_sel_of: None,
+            transcript_edit: None,
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
             keyframe_zoom: None,
@@ -1287,4 +1291,16 @@ impl Default for TranscriptExportChoice {
     fn default() -> Self {
         Self { format: None, timecodes: false, speakers: true }
     }
+}
+
+/// A transcript paragraph edited in place: words `from..=to` of the sequence transcript (in `epoch`'s document) and
+/// the text typed so far. `focus` asks the field to take focus in its first pass.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TranscriptEdit {
+    pub paragraph: usize,
+    pub from: usize,
+    pub to: usize,
+    pub draft: String,
+    pub epoch: u64,
+    pub focus: bool,
 }

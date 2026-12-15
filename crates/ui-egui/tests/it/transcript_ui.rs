@@ -14,6 +14,25 @@ impl Driver {
     fn demo() -> Self {
         Self::open(demo_session(), with_snapshots(builder()))
     }
+    /// The demo at 60 frames a second, so two clicks a few frames apart are a double-click.
+    fn hand_paced() -> Self {
+        Self::open(demo_session(), with_snapshots(builder().with_step_dt(1.0 / 60.0)))
+    }
+    /// Double-clicks the middle of element `id` with a hand's pace: press and release in their own frames.
+    fn double_click(&mut self, id: &str) {
+        let [x, y, w, h] = self.expect_rect(id);
+        let pos = egui::pos2((x + w / 2.0) as f32, (y + h / 2.0) as f32);
+        self.harness.input_mut().events.push(egui::Event::PointerMoved(pos));
+        self.frames(1);
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                let (button, modifiers) = (egui::PointerButton::Primary, egui::Modifiers::NONE);
+                self.harness.input_mut().events.push(egui::Event::PointerButton { pos, button, pressed, modifiers });
+                self.frames(1);
+            }
+        }
+        self.frames(2);
+    }
     fn snapshot(&mut self, name: &str) {
         save_snapshot(self, 2, &format!("transcript-{name}.png"));
     }
@@ -223,4 +242,42 @@ fn transcript_export_without_a_path_errors_for_agents_and_opens_the_dialog_from_
     assert!(d.ids("transcriptExport.ok").is_empty(), "no dialog for an agent call");
     let opened = d.ok("ui.menu.invoke", json!({"id": "transcript.export", "params": {}}));
     assert_eq!(opened["dialog"], "transcriptExport", "the menu command opens the export dialog: {opened}");
+}
+
+/// Double-clicking a paragraph edits it as text in place; Enter applies it to the transcript (a comma added, a
+/// word typed) and the word view comes back with the new words.
+#[test]
+fn a_double_clicked_paragraph_is_edited_as_text() {
+    let mut d = Driver::hand_paced();
+    show_transcript_with_words(&mut d);
+    d.double_click("text.transcript.word.0");
+    assert_eq!(d.ids("text.transcript.paragraph.0.edit"), vec!["text.transcript.paragraph.0.edit".to_string()], "the paragraph turns into a text field");
+    assert!(d.harness.state().ui.transcript_edit.as_ref().is_some_and(|e| e.draft == "Hello world."));
+    d.ok("ui.key", json!({"key": "End"}));
+    d.ok("ui.type", json!({"text": " Bye"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Enter"}));
+    d.frames(4);
+    let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    let words: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
+    assert_eq!(words, ["Hello", "world.", "Bye"]);
+    assert!(d.harness.state().ui.transcript_edit.is_none(), "editing ends");
+    assert_eq!(d.ids("text.transcript.word.").len(), 3, "the word view shows the edited words");
+}
+
+/// Escape leaves the paragraph as it was.
+#[test]
+fn escape_leaves_a_transcript_paragraph_unchanged() {
+    let mut d = Driver::hand_paced();
+    show_transcript_with_words(&mut d);
+    d.double_click("text.transcript.word.1");
+    assert!(d.harness.state().ui.transcript_edit.is_some(), "editing");
+    d.ok("ui.type", json!({"text": "xyz"}));
+    d.frames(2);
+    d.ok("ui.key", json!({"key": "Escape"}));
+    d.frames(3);
+    let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    let words: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
+    assert_eq!(words, ["Hello", "world."]);
+    assert!(d.harness.state().ui.transcript_edit.is_none());
 }

@@ -182,7 +182,7 @@ mod tests {
     /// Coverage just outside a corner, on the diagonal.
     fn corner_cover(join: LineJoin) -> f32 {
         let p = square(20.0, 20.0, 20.0);
-        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let cover = fill(&p, 64, 64, 0.0, 0.0);
         let m = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, join, 4.0, (0.0, 0.0));
         // 7.8 px out along the diagonal from the corner (20, 20): inside a 6 px mitre (8.5 px), outside a
         // 6 px round or bevel join.
@@ -200,7 +200,7 @@ mod tests {
     fn a_miter_past_the_limit_becomes_a_bevel() {
         // A square's corners need a ratio of about 1.41; a limit below that bevels them.
         let p = square(20.0, 20.0, 20.0);
-        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let cover = fill(&p, 64, 64, 0.0, 0.0);
         let sharp = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, LineJoin::Miter, 2.0, (0.0, 0.0));
         let cut = stroke_path(&p, &cover, 6.0, StrokeKind::Outer, LineJoin::Miter, 1.2, (0.0, 0.0));
         assert!(sharp.get(14, 14) > cut.get(14, 14));
@@ -209,7 +209,7 @@ mod tests {
     #[test]
     fn outer_covers_the_shape_and_inner_stays_inside() {
         let p = square(20.0, 20.0, 20.0);
-        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let cover = fill(&p, 64, 64, 0.0, 0.0);
         let outer = stroke_path(&p, &cover, 4.0, StrokeKind::Outer, LineJoin::Miter, 4.0, (0.0, 0.0));
         let inner = stroke_path(&p, &cover, 4.0, StrokeKind::Inner, LineJoin::Miter, 4.0, (0.0, 0.0));
         assert!(outer.get(30, 30) > 0.99, "outer includes the fill");
@@ -224,7 +224,7 @@ mod tests {
         // A ring: outer square and an inner square hole (opposite winding).
         let mut p = square(10.0, 10.0, 40.0);
         p.extend(&Path::polygon(&[(20.0, 20.0), (20.0, 40.0), (40.0, 40.0), (40.0, 20.0)]));
-        let cover = fill(&p, 64, 64, (0.0, 0.0));
+        let cover = fill(&p, 64, 64, 0.0, 0.0);
         let m = stroke_path(&p, &cover, 3.0, StrokeKind::Center, LineJoin::Miter, 4.0, (0.0, 0.0));
         assert!(m.get(30, 20) > 0.5, "the hole's edge carries a stroke");
         assert!(m.get(30, 30) < 0.01, "the hole's middle stays empty");

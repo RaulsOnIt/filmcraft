@@ -309,7 +309,8 @@ impl Default for MediaAnalysisPrefs {
             auto_transcribe: false,
             auto_transcribe_scope: "sequenceClips".into(),
             speaker_labeling: "on".into(),
-            language_auto_detect: false,
+            // detect the spoken language: a fixed default transcribed other languages as English words
+            language_auto_detect: true,
             default_language: "en".into(),
             whisper_model: craft_asr::transcribe::models::DEFAULT_MODEL.into(),
         }

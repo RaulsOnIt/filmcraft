@@ -113,7 +113,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         let notice = crate::panels::empty_state(note)
             .icon(NoticeIcon::Custom(IconSpec::svg(IconId::new("captions"))))
             .title(tl!("Transcribe sequence"))
-            .action(NoticeAction::command("transcript.generate").part("generate"))
+            // the Transcribe Sequence dialog, so the language is chosen (auto-detect by default) before it runs
+            .action(NoticeAction::command("sequence.transcribe").part("generate"))
             .automation_key("text.transcript");
         crate::panels::show_feature_empty_state(notice, &mut child);
         return;
@@ -146,7 +147,6 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 search = search.doc_key(key);
             }
             search.show(ui);
-            find_controls(app, ui, &matches);
             let params = range.as_ref().map_or_else(|| json!({}), |r| json!({"from": r.first(), "to": r.last()}));
             let items = [
                 ("extract", "transcript.extract", true),
@@ -166,6 +166,8 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .collect();
             BarItems::new(items).show(ui);
         });
+        // Find and Replace have their own rows, which wrap, so a narrow panel never hides their buttons
+        Bar::new(tl!("Find"), BarKind::Options).wrap().show(ui, |ui, _| find_controls(app, ui, &matches));
         if app.ui.transcript_find.replace_open && !matches.is_empty() {
             replace_row(app, ui, &matches);
         }
@@ -348,7 +350,7 @@ fn find_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, matches: &[filmcraft
 fn replace_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, matches: &[filmcraft_engine::transcript::TextMatch]) {
     use craft::ui::buttons::Button;
     let mut run: Option<Option<usize>> = None;
-    Bar::new(tl!("Replace"), BarKind::Tool).show(ui, |ui, _| {
+    Bar::new(tl!("Replace"), BarKind::Options).wrap().show(ui, |ui, _| {
         TextField::new(tl!("Replace with"), Bind::bound(&mut app.ui.transcript_find.replace_with))
             .placeholder(tl!("Replace with (empty deletes)"))
             .automation_key("text.transcript.find.with")

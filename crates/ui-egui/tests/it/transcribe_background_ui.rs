@@ -50,7 +50,11 @@ fn transcribing_runs_in_the_background_with_progress_and_cancel() {
     d.frames(3);
     d.click("text.tab.Transcript");
     d.click("text.transcript.generate");
-    // the click returns at once: the panel shows the progress while it runs
+    // the button opens Transcribe Sequence, where the language is chosen (auto-detect by default)
+    d.frames(2);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(1);
+    // the confirm returns at once: the panel shows the progress while it runs
     assert!(d.has("text.transcribing.progress"), "the progress shows");
     assert!(d.app().session.project.transcripts.is_empty());
     // The panel receives the source separately from the step it translates.
@@ -79,6 +83,9 @@ fn transcribing_runs_in_the_background_with_progress_and_cancel() {
     // again, and let it finish: the transcript is stored
     d.frames(3);
     d.click("text.transcript.generate");
+    d.frames(2);
+    d.ok("ui.dialog.confirm", json!({"dialog": "top"}));
+    d.frames(1);
     assert!(d.has("text.transcribing.progress"));
     release.store(true, Ordering::Relaxed);
     for _ in 0..400 {

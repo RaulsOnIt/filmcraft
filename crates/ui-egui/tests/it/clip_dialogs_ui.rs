@@ -264,7 +264,9 @@ fn transcribe(d: &mut Driver, _: &Forms, menu: &str, key: &str) {
     d.frames(1);
     assert!(d.app().session.project.transcripts.len() > before_transcripts);
     let observed = languages.lock().unwrap();
-    assert!(!observed.is_empty() && observed.iter().all(|language| language.as_deref() == Some("fr")));
+    // "auto" in the dialog detects the language: it no longer falls back to Preferences' default language, which
+    // turned Italian speech into English words
+    assert!(!observed.is_empty() && observed.iter().all(Option::is_none), "{observed:?}");
     drop(observed);
 }
 

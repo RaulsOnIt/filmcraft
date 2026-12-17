@@ -174,7 +174,8 @@ fn defaults(app: &mut FilmcraftApp, cmd: &str, bin: Option<Option<u64>>) -> Resu
             Value::Null,
         ),
         "sequence.transcribe" => (
-            json!({"language":"auto","track":"mix","diarize":true}),
+            // the language Preferences ▸ Media Analysis & Transcription names, or auto-detect
+            json!({"language": if s.prefs.media_analysis.language_auto_detect { "auto".to_string() } else { s.prefs.media_analysis.default_language.clone() }, "track":"mix","diarize":true}),
             json!({"tracks":s.active_sequence().map(|q| (1..=q.audio_tracks.len()).map(|i| format!("A{i}")).collect::<Vec<_>>()).unwrap_or_default()}),
         ),
         "transcript.createCaptions" => (caption_rule_defaults(), Value::Null),
@@ -484,9 +485,8 @@ fn run(app: &mut FilmcraftApp, command: &str, mut p: Value) -> Result<Option<Str
     {
         p["lines"] = json!(n);
     }
-    if command == "sequence.transcribe" && p["language"] == "auto" {
-        p.as_object_mut().map(|m| m.remove("language"));
-    }
+    // "auto" stays: the engine detects the language. Dropping it fell back to Preferences' default language (English
+    // unless changed), so Italian speech came back as English words.
     // the app transcribes in the background: the Transcript tab and Progress show how far
     if command == "sequence.transcribe" {
         p["wait"] = json!(false);

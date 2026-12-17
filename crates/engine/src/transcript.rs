@@ -1476,6 +1476,130 @@ fn align(olds: &[(ItemId, Word)], tokens: &[&str]) -> Vec<(ItemId, Word)> {
     out
 }
 
+/// One literal match of a transcript Find: word `word` of the sequence transcript, bytes `start..end` of its text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TextMatch {
+    pub word: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+/// Transcript Find: `query` as plain text (no wildcards), over each word as stored, punctuation included, so `,` is
+/// found inside `ciao,`. Matches stay inside one word (a query with a space finds nothing) and do not overlap; one
+/// word can match more than once. `whole_word` matches only a word that is the query in full; `match_case` off
+/// compares letters case-insensitively.
+pub fn find_text<'a>(words: impl IntoIterator<Item = &'a str>, query: &str, whole_word: bool, match_case: bool) -> Vec<TextMatch> {
+    if query.is_empty() || query.chars().any(char::is_whitespace) {
+        return Vec::new();
+    }
+    let fold = |c: char| -> String { if match_case { c.to_string() } else { c.to_lowercase().collect() } };
+    let q: Vec<String> = query.chars().map(fold).collect();
+    let mut out = Vec::new();
+    for (wi, text) in words.into_iter().enumerate() {
+        let chars: Vec<(usize, char)> = text.char_indices().collect();
+        let same = |at: usize| q.iter().enumerate().all(|(k, qc)| chars.get(at + k).is_some_and(|(_, c)| fold(*c) == *qc));
+        if whole_word {
+            if chars.len() == q.len() && same(0) {
+                out.push(TextMatch { word: wi, start: 0, end: text.len() });
+            }
+            continue;
+        }
+        let mut i = 0;
+        while i + q.len() <= chars.len() {
+            if same(i) {
+                let end = chars.get(i + q.len()).map_or(text.len(), |(b, _)| *b);
+                out.push(TextMatch { word: wi, start: chars[i].0, end });
+                i += q.len();
+            } else {
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Transcript ▸ Replace / Replace All: replaces the Find matches of `query` in the sequence transcript with `with`
+/// exactly as typed (empty deletes the matched characters). `match` replaces only that match (0-based, in reading
+/// order); without it every match goes, as one undo step. Matches are found once, before replacing, so inserted text
+/// is not replaced again. A word left empty is removed; a word that gains spaces splits into words sharing its time;
+/// other words keep their time. Each media item's own transcript is changed (a source used twice shows it twice); no
+/// clip, timing or caption changes.
+fn replace_text(s: &mut Session, p: &Value) -> Result<Value> {
+    const CMD: &str = "transcript.replace";
+    let query = str_p(p, "query").ok_or_else(|| bad(CMD, "`query` is required"))?;
+    let with = str_p(p, "with").unwrap_or_default().to_string();
+    let whole = p.get("wholeWord").and_then(Value::as_bool).unwrap_or(false);
+    let case = p.get("matchCase").and_then(Value::as_bool).unwrap_or(false);
+    let words = sequence_words(s);
+    let matches = find_text(words.iter().map(|w| w.text.as_str()), query, whole, case);
+    let picked: Vec<TextMatch> = match u64_p(p, "match") {
+        Some(n) => vec![*matches.get(n as usize).ok_or_else(|| bad(CMD, "no such match"))?],
+        None => matches.clone(),
+    };
+    if picked.is_empty() {
+        return Ok(json!({"replaced": 0, "remaining": 0}));
+    }
+    // new text per (item, media word), replacing from the last match back so byte ranges stay valid; a media word
+    // shown twice (the same source used twice) is changed through its first use only
+    let mut first_use: std::collections::HashMap<(ItemId, usize), usize> = std::collections::HashMap::new();
+    for (i, w) in words.iter().enumerate() {
+        first_use.entry((w.item, w.index)).or_insert(i);
+    }
+    let mut edits: std::collections::BTreeMap<(ItemId, usize), String> = std::collections::BTreeMap::new();
+    for m in picked.iter().rev() {
+        let sw = &words[m.word];
+        let key = (sw.item, sw.index);
+        if first_use.get(&key) != Some(&m.word) {
+            continue;
+        }
+        let text = edits.entry(key).or_insert_with(|| sw.text.clone());
+        if m.end <= text.len() && text.is_char_boundary(m.start) && text.is_char_boundary(m.end) {
+            text.replace_range(m.start..m.end, &with);
+        }
+    }
+    let mut next: std::collections::BTreeMap<ItemId, Transcript> = std::collections::BTreeMap::new();
+    for ((item, index), text) in edits.into_iter().rev() {
+        let t = match next.entry(item) {
+            std::collections::btree_map::Entry::Occupied(e) => e.into_mut(),
+            std::collections::btree_map::Entry::Vacant(e) => {
+                e.insert((**s.project.transcripts.get(&item).ok_or_else(|| bad(CMD, "a clip has no transcript"))?).clone())
+            }
+        };
+        let Some(old) = t.words.get(index).cloned() else { continue };
+        let tokens: Vec<&str> = text.split_whitespace().collect();
+        let k = tokens.len().max(1) as i64;
+        let span = old.end.0 - old.start.0;
+        let new: Vec<Word> = tokens
+            .iter()
+            .enumerate()
+            .map(|(x, tok)| {
+                let x = x as i64;
+                let mut w = Word::new((*tok).to_string(), Tick(old.start.0 + span * x / k), Tick(old.start.0 + span * (x + 1) / k));
+                w.speaker = old.speaker;
+                w.confidence = old.confidence;
+                w
+            })
+            .collect();
+        // edits run from the last word back, so earlier indices stay valid
+        t.words.splice(index..=index, new);
+    }
+    let mut out = Vec::new();
+    for (item, mut t) in next {
+        t.normalize();
+        t.check().map_err(|e| bad(CMD, e))?;
+        out.push((item, Arc::new(t)));
+    }
+    let label = if u64_p(p, "match").is_some() { "Replace Transcript Text" } else { "Replace All Transcript Text" };
+    s.edit(label, move |pr, _| {
+        for (item, t) in out {
+            pr.transcripts.insert(item, t);
+        }
+        Ok(())
+    })?;
+    let remaining = find_text(sequence_words(s).iter().map(|w| w.text.as_str()), query, whole, case).len();
+    Ok(json!({"replaced": picked.len(), "remaining": remaining}))
+}
+
 fn delete(s: &mut Session, p: &Value) -> Result<Value> {
     let items: Vec<ItemId> = match ids_p(p, "items").or_else(|| u64_p(p, "item").map(|i| vec![ItemId(i)])) {
         Some(v) => v.into_iter().filter_map(|i| media_item(s, i)).collect(),
@@ -1940,6 +2064,15 @@ pub fn commands() -> Vec<CommandSpec> {
             r#"{"item":id,"transcript":{"language":str,"speakers":[{"name":str}],"words":[{"text":str,"start":tick,"end":tick,"speaker":n?}]}}"#,
             always,
             set,
+            true,
+        ),
+        spec(
+            "transcript.replace",
+            "Replace Transcript Text",
+            &[],
+            r#"{"query":str,"with":str? (empty deletes),"wholeWord":bool?,"matchCase":bool?,"match":n? (only this match; else all)}"#,
+            has_transcript,
+            replace_text,
             true,
         ),
         spec(

@@ -666,6 +666,9 @@ pub struct UiState {
     /// Text panel ▸ Transcript: the paragraph being edited as text (double-clicked), with its draft.
     #[serde(skip)]
     pub transcript_edit: Option<TranscriptEdit>,
+    /// Text panel ▸ Transcript: Find options, the current match and the Replace row.
+    #[serde(skip)]
+    pub transcript_find: TranscriptFind,
     /// Effect Controls: the keyframe drag in progress, as a time offset.
     #[serde(skip)]
     pub key_drag: filmcraft_time::Tick,
@@ -868,6 +871,7 @@ impl Default for UiState {
             transcript_sel: None,
             transcript_sel_of: None,
             transcript_edit: None,
+            transcript_find: TranscriptFind::default(),
             key_drag: filmcraft_time::Tick::ZERO,
             graph_ranges: Default::default(),
             keyframe_zoom: None,
@@ -1303,4 +1307,15 @@ pub struct TranscriptEdit {
     pub draft: String,
     pub epoch: u64,
     pub focus: bool,
+}
+
+/// The Transcript tab's Find & Replace: Search Settings (whole word, match case), the current match (0-based) and the
+/// Replace row with its text (empty deletes).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct TranscriptFind {
+    pub whole_word: bool,
+    pub match_case: bool,
+    pub current: usize,
+    pub replace_open: bool,
+    pub replace_with: String,
 }

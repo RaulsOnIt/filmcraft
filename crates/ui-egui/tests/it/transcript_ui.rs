@@ -281,3 +281,24 @@ fn escape_leaves_a_transcript_paragraph_unchanged() {
     assert_eq!(words, ["Hello", "world."]);
     assert!(d.harness.state().ui.transcript_edit.is_none());
 }
+
+/// Find a comma, open Replace, leave Replace with empty, Replace All: the comma goes from the transcript.
+#[test]
+fn find_and_replace_all_removes_a_comma() {
+    let mut d = Driver::hand_paced();
+    show_transcript_with_words(&mut d);
+    d.ok("engine.execute", json!({"command": "transcript.editWords", "params": {"from": 0, "to": 1, "text": "Hello, world."}}));
+    d.frames(3);
+    d.harness.state_mut().ui.transcript_search = ",".into();
+    d.frames(3);
+    assert_eq!(d.find_element("text.transcript.find.count").and_then(|e| e["label"].as_str().map(str::to_owned)), Some("1 of 1".to_string()));
+    d.ok("ui.click", json!({"id": "text.transcript.find.replaceToggle"}));
+    d.frames(3);
+    d.ok("ui.click", json!({"id": "text.transcript.find.replaceAll"}));
+    d.frames(3);
+    let r = d.ok("engine.execute", json!({"command": "transcript.inspect", "params": {}}));
+    let words: Vec<&str> = r["words"].as_array().unwrap().iter().filter_map(|w| w["text"].as_str()).collect();
+    assert_eq!(words, ["Hello", "world."]);
+    assert_eq!(d.find_element("text.transcript.find.count").and_then(|e| e["label"].as_str().map(str::to_owned)), Some("No results".to_string()));
+    assert!(!d.harness.state().ui.transcript_find.replace_open, "Replace All closes the row");
+}

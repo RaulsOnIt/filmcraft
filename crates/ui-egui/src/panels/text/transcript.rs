@@ -125,6 +125,17 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
     if app.ui.transcript_edit.as_ref().is_some_and(|e| e.epoch != epoch) {
         app.ui.transcript_edit = None;
     }
+    let query = app.ui.transcript_search.trim().to_string();
+    let literal = !query.is_empty() && !query.chars().any(char::is_whitespace);
+    let matches: Vec<filmcraft_engine::transcript::TextMatch> = if literal {
+        let find = &app.ui.transcript_find;
+        filmcraft_engine::transcript::find_text(words.iter().map(|w| w.text.as_str()), &query, find.whole_word, find.match_case)
+    } else {
+        Vec::new()
+    };
+    if app.ui.transcript_find.current >= matches.len() {
+        app.ui.transcript_find.current = 0;
+    }
     Stack::new().fill().show(&mut child, |ui, _| {
         Bar::new(tl!("Transcript"), BarKind::Tool).show(ui, |ui, _| {
             // Select Find Box focuses the shown tab's search field by the Text panel's find key.
@@ -135,6 +146,7 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
                 search = search.doc_key(key);
             }
             search.show(ui);
+            find_controls(app, ui, &matches);
             let params = range.as_ref().map_or_else(|| json!({}), |r| json!({"from": r.first(), "to": r.last()}));
             let items = [
                 ("extract", "transcript.extract", true),
@@ -154,7 +166,21 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
             .collect();
             BarItems::new(items).show(ui);
         });
-        let highlights = app.transcript_cache.highlights(&app.ui.transcript_search);
+        if app.ui.transcript_find.replace_open && !matches.is_empty() {
+            replace_row(app, ui, &matches);
+        }
+        // a single-word query is a literal Find (punctuation and all, as Replace uses it); a phrase keeps the word search
+        let highlights = if literal {
+            let mut flags = vec![false; words.len()];
+            for m in matches.iter() {
+                if let Some(f) = flags.get_mut(m.word) {
+                    *f = true;
+                }
+            }
+            std::sync::Arc::new(flags)
+        } else {
+            app.transcript_cache.highlights(&app.ui.transcript_search)
+        };
         let current = content.word_at(app.session.playhead());
         let rate = app.session.sequence_rate();
         let df = app.session.active_sequence().is_some_and(|seq| seq.settings.drop_frame);
@@ -263,4 +289,97 @@ pub(super) fn show(app: &mut FilmcraftApp, ui: &mut egui::Ui, rect: egui::Rect) 
         app.ui.transcript_sel = None;
     }
     super::run(app, ui, actions);
+}
+
+/// Find's Search Settings, the match count with previous and next, and the Replace switch.
+fn find_controls(app: &mut FilmcraftApp, ui: &mut egui::Ui, matches: &[filmcraft_engine::transcript::TextMatch]) {
+    use craft::ui::buttons::Button;
+    use craft::ui::contract::Trigger;
+    use craft::ui::menu::{Menu, MenuItem};
+
+    let opener =
+        Button::new(tl!("Search Settings…")).tooltip(tl!("Whole word and capitalization for Find")).automation_key("text.transcript.find.settings").show(ui);
+    Menu::new(tl!("Search settings")).opened_by(&opener.response, Trigger::Click).show(ui, |ui, _| {
+        let find = &mut app.ui.transcript_find;
+        if MenuItem::new(tl!("Search whole single word")).check(find.whole_word).automation_key("text.transcript.find.wholeWord").show(ui).ran {
+            find.whole_word = !find.whole_word;
+        }
+        if MenuItem::new(tl!("Match capitalization")).check(find.match_case).automation_key("text.transcript.find.matchCase").show(ui).ran {
+            find.match_case = !find.match_case;
+        }
+    });
+    if app.ui.transcript_search.trim().is_empty() {
+        return;
+    }
+    let n = matches.len();
+    let count = if n == 0 {
+        tl!("No results").to_string()
+    } else {
+        let i = app.ui.transcript_find.current + 1;
+        tlf!("{i} of {n}", i, n)
+    };
+    Text::new(count).shade(Shade::Muted).automation_key("text.transcript.find.count").show(ui);
+    let step = |app: &mut FilmcraftApp, forward: bool| {
+        let find = &mut app.ui.transcript_find;
+        find.current = if forward { (find.current + 1) % n } else { (find.current + n - 1) % n };
+        // the current match's word is selected, so it shows in the words and the timeline actions can use it
+        let w = matches[app.ui.transcript_find.current].word;
+        app.ui.transcript_sel = Some((w, w));
+    };
+    if Button::new(tl!("Previous")).enabled(n > 0).automation_key("text.transcript.find.previous").show(ui).clicked() {
+        step(app, false);
+    }
+    if Button::new(tl!("Next")).enabled(n > 0).automation_key("text.transcript.find.next").show(ui).clicked() {
+        step(app, true);
+    }
+    if Button::new(tl!("Replace…"))
+        .tooltip(tl!("Replace the found text; leave Replace with empty to delete it"))
+        .enabled(n > 0)
+        .automation_key("text.transcript.find.replaceToggle")
+        .show(ui)
+        .clicked()
+    {
+        app.ui.transcript_find.replace_open = !app.ui.transcript_find.replace_open;
+    }
+}
+
+/// The Replace row: Replace with (empty deletes), Replace (the current match) and Replace All (every match, one undo
+/// step). The words' text changes; clips, timing and captions do not.
+fn replace_row(app: &mut FilmcraftApp, ui: &mut egui::Ui, matches: &[filmcraft_engine::transcript::TextMatch]) {
+    use craft::ui::buttons::Button;
+    let mut run: Option<Option<usize>> = None;
+    Bar::new(tl!("Replace"), BarKind::Tool).show(ui, |ui, _| {
+        TextField::new(tl!("Replace with"), Bind::bound(&mut app.ui.transcript_find.replace_with))
+            .placeholder(tl!("Replace with (empty deletes)"))
+            .automation_key("text.transcript.find.with")
+            .show(ui);
+        if Button::new(tl!("Replace")).enabled(!matches.is_empty()).automation_key("text.transcript.find.replace").show(ui).clicked() {
+            run = Some(Some(app.ui.transcript_find.current));
+        }
+        if Button::new(tl!("Replace All")).enabled(!matches.is_empty()).automation_key("text.transcript.find.replaceAll").show(ui).clicked() {
+            run = Some(None);
+        }
+    });
+    let Some(which) = run else { return };
+    let find = app.ui.transcript_find.clone();
+    let mut params = json!({
+        "query": app.ui.transcript_search.trim(), "with": find.replace_with,
+        "wholeWord": find.whole_word, "matchCase": find.match_case,
+    });
+    if let Some(m) = which {
+        params["match"] = json!(m);
+    }
+    match app.session.execute("transcript.replace", params) {
+        Ok(r) => {
+            let remaining = r["remaining"].as_u64().unwrap_or(0);
+            // Replace All closes the row; Replace keeps it while matches remain
+            if which.is_none() || remaining == 0 {
+                app.ui.transcript_find.replace_open = false;
+            }
+            app.ui.transcript_sel = None;
+            let n = r["replaced"].as_u64().unwrap_or(0);
+            app.ui.status = tlf!("Replaced {n} match(es) in the transcript", n);
+        }
+        Err(e) => app.ui.status = e.to_string(),
+    }
 }

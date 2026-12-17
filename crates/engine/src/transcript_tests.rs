@@ -994,3 +994,44 @@ fn an_edited_paragraph_keeps_the_times_of_unchanged_words() {
     assert_eq!(r["changed"], json!(false));
     assert_eq!(s.history.undo.len(), undo);
 }
+
+#[test]
+fn find_text_is_literal_and_inside_words() {
+    use crate::transcript::find_text;
+    let w = ["Ciao,", "come", "stai?", "Ciao,", "bene!", "ciaociao", "città."];
+    assert_eq!(find_text(w, ",", false, false).len(), 2, "a comma is found inside words");
+    assert_eq!(find_text(w, "ciao", false, false).len(), 4, "case off; two in one word");
+    assert!(find_text(w, "ciao", false, true).iter().all(|m| m.word == 5), "case on");
+    assert!(find_text(w, "Ciao", true, false).is_empty(), "whole word: `Ciao,` is not the word `Ciao`");
+    assert_eq!(find_text(w, "Ciao,", true, false).len(), 2);
+    assert_eq!(find_text(w, "?", false, false).len(), 1, "no wildcards");
+    assert_eq!(find_text(w, "à.", false, false)[0].end, "città.".len(), "accented letters stay whole");
+    assert!(find_text(w, "come stai", false, false).is_empty(), "no match across words");
+}
+
+/// Replace All: commas removed in one undo step with times kept; a word replaced; a match deleted whole removes the
+/// word; one match replaced alone; no media touched.
+#[test]
+fn transcript_replace_all_and_one() {
+    let (mut s, item, _) = session();
+    s.execute("transcript.generate", json!({"items": [item.0]})).unwrap();
+    s.execute("transcript.editWords", json!({"from": 0, "to": 5, "text": "Ciao, come stai? Ciao, bene!"})).unwrap();
+    let clips = s.active_sequence().unwrap().audio_tracks[0].items.len();
+    let before = s.project.transcripts[&item].words.clone();
+    let undo = s.history.undo.len();
+    let r = s.execute("transcript.replace", json!({"query": ",", "with": ""})).unwrap();
+    assert_eq!((r["replaced"].as_u64(), r["remaining"].as_u64()), (Some(2), Some(0)));
+    assert_eq!(words(&mut s), ["Ciao", "come", "stai?", "Ciao", "bene!"]);
+    let after = &s.project.transcripts[&item].words;
+    assert!(after.iter().zip(&before).all(|(a, b)| (a.start, a.end) == (b.start, b.end)), "times kept");
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+    s.execute("transcript.replace", json!({"query": "ciao", "with": "Ehi"})).unwrap();
+    assert_eq!(words(&mut s), ["Ehi", "come", "stai?", "Ehi", "bene!"]);
+    s.execute("transcript.replace", json!({"query": "come", "with": "", "wholeWord": true})).unwrap();
+    assert_eq!(words(&mut s), ["Ehi", "stai?", "Ehi", "bene!"]);
+    s.execute("transcript.replace", json!({"query": "Ehi", "with": "Oh", "match": 1})).unwrap();
+    assert_eq!(words(&mut s), ["Ehi", "stai?", "Oh", "bene!"]);
+    assert_eq!(s.active_sequence().unwrap().audio_tracks[0].items.len(), clips, "no media cut");
+    s.execute("edit.undo", json!({})).unwrap();
+    assert_eq!(words(&mut s), ["Ehi", "stai?", "Ehi", "bene!"]);
+}

@@ -513,7 +513,8 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         } else {
             None
         };
-        let clips = if transition.is_some() { vec![l.clip] } else { effect_targets(seq, &app.session.state.selection, &l) };
+        // a transition dropped on one of several selected clips goes on each of them, at the same edge
+        let clips = effect_targets(seq, &app.session.state.selection, &l);
         (clips, transition)
     };
     let ids: Vec<u64> = clips.iter().map(|c| c.0).collect();
@@ -521,8 +522,13 @@ fn apply_effect(app: &mut FilmcraftApp, spot: &Spot, effect: &str) {
         app.session.execute("presets.apply", json!({"preset": name, "clips": ids}))
     } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
         app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": ids}))
-    } else if let Some(params) = transition {
-        app.session.execute("effects.apply", params)
+    } else if let Some(mut params) = transition {
+        if ids.len() > 1 {
+            params.as_object_mut().map(|m| m.remove("clip"));
+            app.session.execute("effects.applyTransitionToClips", json!({"clips": ids, "transition": params}))
+        } else {
+            app.session.execute("effects.apply", params)
+        }
     } else {
         app.session.execute("effects.apply", json!({"effect": effect, "clips": ids}))
     };

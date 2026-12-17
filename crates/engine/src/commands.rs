@@ -2915,6 +2915,30 @@ fn build() -> Vec<CommandSpec> {
             |s, p| apply_transition(s, p, TrackKind::Audio)
         ),
         cmd!(
+            "effects.applyTransitionToClips",
+            "Apply Transition to Clips",
+            [],
+            None,
+            r#"{"clips":[id],"transition":{effects.apply transition params, without "clip"}} the same transition at the same edge of every clip, one undo step"#,
+            has_seq,
+            |s, p| {
+                let clips: Vec<u64> = p.get("clips").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_u64).collect()).unwrap_or_default();
+                let base =
+                    p.get("transition").cloned().filter(Value::is_object).ok_or_else(|| bad("effects.applyTransitionToClips", "`transition` is required"))?;
+                if clips.is_empty() {
+                    return Err(bad("effects.applyTransitionToClips", "`clips` is required"));
+                }
+                s.one_undo_step_or_none("Apply Transition", |s| {
+                    for c in &clips {
+                        let mut q = base.clone();
+                        q["clip"] = json!(c);
+                        s.execute("effects.apply", q)?;
+                    }
+                    Ok(json!({"clips": clips}))
+                })
+            }
+        ),
+        cmd!(
             "sequence.setTransition",
             "Edit Transition Settings",
             [],

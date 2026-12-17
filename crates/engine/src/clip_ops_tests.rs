@@ -1621,3 +1621,21 @@ fn insert_frame_hold_segment_seconds_is_a_length_not_a_time() {
     assert_eq!(seg.start, t, "the segment starts at the playhead");
     assert_eq!(seg.duration, rate.snap_nearest(Tick(TICKS_PER_SECOND)), "and lasts the `seconds` asked for");
 }
+
+/// A transition dropped on one of several selected clips goes on every one of them, at the same edge, as one undo step.
+#[test]
+fn a_transition_goes_on_every_listed_clip_in_one_step() {
+    let mut s = demo();
+    let ids: Vec<u64> = s.active_sequence().unwrap().video_tracks[0].items.iter().take(2).map(|i| i.id.0).collect();
+    assert_eq!(ids.len(), 2, "the demo has two clips on V1");
+    let undo = s.history.undo.len();
+    s.execute("effects.applyTransitionToClips", json!({"clips": ids, "transition": {"effect": "dip_to_white", "edge": "in", "frames": 10}})).unwrap();
+    let tr = &s.active_sequence().unwrap().video_tracks[0].transitions;
+    for id in &ids {
+        assert!(
+            tr.iter().any(|t| t.to == Some(filmcraft_project::ClipId(*id)) && t.effect.effect == "dip_to_white"),
+            "clip {id} got the transition at its start"
+        );
+    }
+    assert_eq!(s.history.undo.len(), undo + 1, "one undo step");
+}

@@ -145,6 +145,23 @@ pub(crate) fn selected_clips(app: &FilmcraftApp) -> Vec<(ClipId, TrackItem, Trac
 /// the clip shown here, so it need not be aimed at the clip in the Timeline (#2326). Transitions
 /// need an edge, so they stay Timeline drops.
 fn drop_effect(app: &mut FilmcraftApp, effect: &str, clips: &[(ClipId, TrackItem, TrackKind)]) {
+    // with several clips selected in the Timeline it goes on all of them (the shown clip is one), in one step, as a
+    // drop on one of them in the Timeline does
+    let selection = app.session.state.selection.clone();
+    if selection.len() > 1 && clips.first().is_some_and(|(c, _, _)| selection.contains(c)) {
+        let ids: Vec<u64> = selection.iter().map(|c| c.0).collect();
+        let result = if let Some(name) = effect.strip_prefix("preset:") {
+            app.session.execute("presets.apply", json!({"preset": name, "clips": ids}))
+        } else if let Some(name) = effect.strip_prefix(crate::drag::LUMETRI_PRESET_PREFIX) {
+            app.session.execute("lumetri.applyPreset", json!({"name": name, "clips": ids}))
+        } else {
+            app.session.execute("effects.apply", json!({"effect": effect, "clips": ids}))
+        };
+        if let Err(e) = result {
+            app.ui.status = e.to_string();
+        }
+        return;
+    }
     // the video clip first; its linked audio clip takes audio effects the video clip refuses
     let mut result = Err(filmcraft_engine::EngineError::NoSequence);
     for (clip, _, _) in clips {

@@ -67,7 +67,7 @@ pub fn text_styles(t: &TextProps) -> (TextStyle, ParagraphStyle) {
     )
 }
 
-fn caps_of(c: u32) -> Caps {
+pub(crate) fn caps_of(c: u32) -> Caps {
     match c {
         1 => Caps::All,
         2 => Caps::Small,

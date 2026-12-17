@@ -453,6 +453,13 @@ fn track_json(s: &Session, t: &CaptionTrack, index: usize) -> Value {
             "margin": t.style.margin, "lineSpacing": t.style.line_spacing, "outline": t.style.outline, "outlineColor": hex(t.style.outline_color),
             "outlineJoin": (["miter", "round", "bevel"].get(t.style.outline_join as usize).copied().unwrap_or("miter")), "miterLimit": t.style.miter_limit,
             "fontStyle": t.style.font_style,
+            "caps": (["normal", "allCaps", "smallCaps"].get(t.style.caps as usize).copied().unwrap_or("normal")),
+            "fauxBold": t.style.faux_bold, "fauxItalic": t.style.faux_italic, "underline": t.style.underline, "strikethrough": t.style.strikethrough,
+            "tracking": t.style.tracking,
+            "outlineType": (["outer", "center", "inner"].get(t.style.outline_type as usize).copied().unwrap_or("outer")),
+            "backgroundPadding": t.style.background_padding, "backgroundRadius": t.style.background_radius,
+            "shadow": t.style.shadow, "shadowColor": hex(t.style.shadow_color), "shadowAngle": t.style.shadow_angle,
+            "shadowDistance": t.style.shadow_distance, "shadowSize": t.style.shadow_size, "shadowBlur": t.style.shadow_blur,
         },
         "captions": t.captions.iter().map(|c| caption_json(s, c)).collect::<Vec<_>>(),
     })
@@ -567,7 +574,7 @@ pub fn commands() -> Vec<CommandSpec> {
             "Caption Track Style",
             &[],
             None,
-            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"outlineJoin":"miter|round|bevel"?,"miterLimit":1..1000?,"reset":bool?}"##,
+            r##"{"track":id|"C1","font":str?,"fontStyle":str="SemiBold" (Regular, Medium, Bold…)?,"size":f32?,"color":"#rrggbb[aa]"?,"background":bool?,"backgroundColor":"#rrggbbaa"?,"align":"left|center|right"?,"anchor":"top|middle|bottom"?,"margin":0..0.45 (fraction of frame height)?,"lineSpacing":f32?,"outline":f32?,"outlineColor":str?,"outlineJoin":"miter|round|bevel"?,"miterLimit":1..1000?,"caps":"normal|allCaps|smallCaps"?,"fauxBold":bool?,"fauxItalic":bool?,"underline":bool?,"strikethrough":bool?,"tracking":-200..1000?,"outlineType":"outer|center|inner"?,"backgroundPadding":px?,"backgroundRadius":px?,"shadow":bool?,"shadowColor":"#rrggbbaa"?,"shadowAngle":deg?,"shadowDistance":px?,"shadowSize":px?,"shadowBlur":px? (pixels at 1080 lines),"shadowOpacity":0..100?,"reset":bool?}"##,
             has_caption_track,
             |s, p| {
                 let tid = track_param(s, p).ok_or_else(|| {
@@ -640,6 +647,50 @@ pub fn commands() -> Vec<CommandSpec> {
                     }
                     if let Some(v) = f64_p(&p, "miterLimit") {
                         y.miter_limit = (v as f32).clamp(1.0, 1000.0);
+                    }
+                    match str_p(&p, "caps") {
+                        Some("normal") => y.caps = 0,
+                        Some("allCaps") => y.caps = 1,
+                        Some("smallCaps") => y.caps = 2,
+                        Some(o) => return Err(bad("captions.setStyle", format!("unknown caps `{o}`"))),
+                        None => {}
+                    }
+                    match str_p(&p, "outlineType") {
+                        Some("outer") => y.outline_type = 0,
+                        Some("center") => y.outline_type = 1,
+                        Some("inner") => y.outline_type = 2,
+                        Some(o) => return Err(bad("captions.setStyle", format!("unknown outlineType `{o}`"))),
+                        None => {}
+                    }
+                    for (key, field) in [
+                        ("fauxBold", &mut y.faux_bold),
+                        ("fauxItalic", &mut y.faux_italic),
+                        ("underline", &mut y.underline),
+                        ("strikethrough", &mut y.strikethrough),
+                        ("shadow", &mut y.shadow),
+                    ] {
+                        if let Some(b) = bool_p(&p, key) {
+                            *field = b;
+                        }
+                    }
+                    for (key, field, lo, hi) in [
+                        ("tracking", &mut y.tracking, -200.0, 1000.0),
+                        ("backgroundPadding", &mut y.background_padding, 0.0, 200.0),
+                        ("backgroundRadius", &mut y.background_radius, 0.0, 200.0),
+                        ("shadowAngle", &mut y.shadow_angle, -360.0, 360.0),
+                        ("shadowDistance", &mut y.shadow_distance, 0.0, 200.0),
+                        ("shadowSize", &mut y.shadow_size, 0.0, 200.0),
+                        ("shadowBlur", &mut y.shadow_blur, 0.0, 200.0),
+                    ] {
+                        if let Some(v) = f64_p(&p, key) {
+                            *field = (v as f32).clamp(lo, hi);
+                        }
+                    }
+                    if let Some(c) = p.get("shadowColor").and_then(parse_color) {
+                        y.shadow_color = c;
+                    }
+                    if let Some(v) = f64_p(&p, "shadowOpacity") {
+                        y.shadow_color[3] = (v.clamp(0.0, 100.0) * 2.55).round() as u8;
                     }
                     Ok(())
                 })?;

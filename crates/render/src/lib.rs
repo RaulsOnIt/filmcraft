@@ -12,6 +12,7 @@
 pub mod audio;
 pub mod audio_fx;
 pub mod blend;
+pub mod caption_graphic;
 pub mod color_match;
 pub mod colorman;
 pub mod effects;
@@ -442,7 +443,19 @@ pub fn caption_overlays(seq: &Sequence, t: Tick, w: usize, h: usize) -> Vec<film
     if seq.caption_tracks.is_empty() {
         return Vec::new();
     }
-    filmcraft_captions::burn::sequence_overlays(seq, t, w, h)
+    // the visible tracks, top first drawn last, as burn::sequence_overlays orders them; a caption with WebVTT cue
+    // settings keeps the caption renderer, which reads them
+    let mut out = Vec::new();
+    for track in seq.caption_tracks.iter().rev().filter(|tr| tr.enabled) {
+        let Some(c) = track.caption_at(t) else { continue };
+        let o = if c.settings.trim().is_empty() {
+            caption_graphic::caption_overlay(c, &track.style, w, h)
+        } else {
+            filmcraft_captions::burn::render_caption(c, &track.style, w, h)
+        };
+        out.extend(o);
+    }
+    out
 }
 
 fn with_opacity(mut img: Image, op: f32) -> Image {

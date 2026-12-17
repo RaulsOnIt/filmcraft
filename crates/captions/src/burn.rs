@@ -57,7 +57,7 @@ impl Overlay {
 
 /// The caption face: the track's font family (Inter when empty or not installed) in the track's
 /// font style (SemiBold when empty) at `px`.
-fn caption_style(font: &str, font_style: &str, px: f32) -> TextStyle {
+pub fn caption_style(font: &str, font_style: &str, px: f32) -> TextStyle {
     let family = if font.trim().is_empty() { filmcraft_text::fonts::DEFAULT_FAMILY } else { font.trim() };
     let style = if font_style.trim().is_empty() { "SemiBold" } else { font_style.trim() };
     TextStyle { family: family.into(), style: style.into(), size: px, ..Default::default() }
@@ -69,7 +69,8 @@ fn lin(c: [u8; 4]) -> [f32; 4] {
 }
 
 /// Word-wrap one line to `max_w` pixels.
-fn wrap(line: &str, ts: &TextStyle, max_w: f32) -> Vec<String> {
+/// `line` broken at spaces into lines no wider than `max_w` in `ts`.
+pub fn wrap(line: &str, ts: &TextStyle, max_w: f32) -> Vec<String> {
     let mut out = Vec::new();
     let mut cur = String::new();
     for word in line.split(' ') {

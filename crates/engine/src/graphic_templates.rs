@@ -17,9 +17,9 @@
 use std::collections::HashSet;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use filmcraft_geom::{Affine, Vec2};
+use filmcraft_geom::Affine;
 use filmcraft_project::graphic::{self, layer_display_name, layer_indices};
-use filmcraft_project::graphic_design::{CharStyle, GraphicMeta, LayerExtra, Pin, PinTarget, RollMode, SourceGraphic, apply_char_style, clear_char_style};
+use filmcraft_project::graphic_design::{CharStyle, GraphicMeta, Pin, PinTarget, RollMode, SourceGraphic, apply_char_style, clear_char_style};
 use filmcraft_project::gtemplate::{
     self, ControlKind, FontResource, GraphicsTemplate, TEMPLATE_EXTENSION, TemplateControl, base64_decode, base64_encode, builtin_templates, ensure_uids,
     layer_uid,
@@ -891,46 +891,6 @@ fn set_char_style(s: &mut Session, p: &Value) -> Result<Value> {
 // Upgrade Caption to Graphic / Upgrade to Source Graphic
 // ------------------------------------------------------------------------------------------------
 
-/// Caption text with `<i>`/`<b>`/`<u>` → plain text and character style runs.
-fn caption_runs(text: &str) -> (String, Vec<filmcraft_project::StyleRun>) {
-    let mut out = String::new();
-    let mut runs: Vec<filmcraft_project::StyleRun> = Vec::new();
-    let (mut it, mut bo, mut ul) = (false, false, false);
-    let mut rest = text;
-    let mut n = 0usize;
-    while let Some(ch) = rest.chars().next() {
-        if ch == '<'
-            && let Some(end) = rest.find('>')
-        {
-            match rest[1..end].trim().to_ascii_lowercase().as_str() {
-                "i" => it = true,
-                "/i" => it = false,
-                "b" => bo = true,
-                "/b" => bo = false,
-                "u" => ul = true,
-                "/u" => ul = false,
-                _ => {}
-            }
-            rest = &rest[end + 1..];
-            continue;
-        }
-        let decoded = match ch {
-            '&' if rest.starts_with("&amp;") => ('&', 5),
-            '&' if rest.starts_with("&lt;") => ('<', 4),
-            '&' if rest.starts_with("&gt;") => ('>', 4),
-            c => (c, c.len_utf8()),
-        };
-        out.push(decoded.0);
-        if it || bo || ul {
-            let st = CharStyle { faux_italic: it.then_some(true), faux_bold: bo.then_some(true), underline: ul.then_some(true), ..Default::default() };
-            runs = apply_char_style(&runs, n + 1, n, n + 1, &st);
-        }
-        n += 1;
-        rest = &rest[decoded.1..];
-    }
-    (out, runs)
-}
-
 fn upgrade_caption(s: &mut Session, p: &Value) -> Result<Value> {
     s.one_undo_step("Upgrade Caption to Graphic", |s| upgrade_captions(s, p))
 }
@@ -960,50 +920,12 @@ fn upgrade_captions(s: &mut Session, p: &Value) -> Result<Value> {
     }
     let mut clips = Vec::new();
     for (c, st) in &jobs {
-        let k = h as f64 / 1080.0;
-        let size = st.size as f64 * k;
-        let (text, runs) = caption_runs(&c.text);
-        let lines = text.lines().count().max(1) as f64;
-        let line_h = size * st.line_spacing as f64;
-        let x = match st.align {
-            filmcraft_project::CaptionAlign::Left => w as f64 * 0.1,
-            filmcraft_project::CaptionAlign::Center => w as f64 / 2.0,
-            filmcraft_project::CaptionAlign::Right => w as f64 * 0.9,
+        // the same text layer the caption is drawn with, so the graphic looks exactly like the caption did
+        let layer = filmcraft_render::caption_graphic::caption_layer(&c.text, st, w, h);
+        let text = match &layer.params.get("text").map(|p| &p.value) {
+            Some(ParamValue::Text(t)) => t.clone(),
+            _ => c.text.clone(),
         };
-        let margin = st.margin as f64 * h as f64;
-        let first_baseline = match st.anchor {
-            filmcraft_project::CaptionAnchor::Bottom => h as f64 - margin - (lines - 1.0) * line_h - size * 0.25,
-            filmcraft_project::CaptionAnchor::Top => margin + size,
-            filmcraft_project::CaptionAnchor::Middle => h as f64 / 2.0 - (lines - 1.0) * line_h / 2.0 + size * 0.35,
-        };
-        let mut layer = graphic::new_text_layer(&text, Vec2::new(x, first_baseline), size);
-        let set = |e: &mut EffectInstance, k: &str, v: ParamValue| {
-            e.params.insert(k.into(), filmcraft_project::Param::new(v));
-        };
-        let col = |c: [u8; 4]| [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, 1.0];
-        set(&mut layer, "font", ParamValue::Text(st.font.clone()));
-        let font_style = if st.font_style.trim().is_empty() { "SemiBold" } else { st.font_style.trim() };
-        set(&mut layer, "font_style", ParamValue::Text(font_style.into()));
-        set(&mut layer, "align", ParamValue::Choice(st.align as u32));
-        set(&mut layer, "fill_color", ParamValue::Color(col(st.color)));
-        set(&mut layer, "leading", ParamValue::Float(line_h - size * 1.21));
-        if st.background {
-            set(&mut layer, "background", ParamValue::Bool(true));
-            set(&mut layer, "background_color", ParamValue::Color(col(st.background_color)));
-            set(&mut layer, "background_opacity", ParamValue::Float(st.background_color[3] as f64 / 2.55));
-            set(&mut layer, "background_size", ParamValue::Float(size * 0.2));
-        }
-        if st.outline > 0.0 {
-            set(&mut layer, "stroke", ParamValue::Bool(true));
-            set(&mut layer, "stroke_color", ParamValue::Color(col(st.outline_color)));
-            set(&mut layer, "stroke_width", ParamValue::Float(st.outline as f64 * k));
-            // the outline's corners and miter limit carry over, so sharp caption outlines stay sharp
-            set(&mut layer, "stroke_join", ParamValue::Choice(st.outline_join.min(2)));
-            set(&mut layer, "stroke_miter_limit", ParamValue::Float(f64::from(st.miter_limit)));
-        }
-        if !runs.is_empty() {
-            layer.layer = Some(Box::new(LayerExtra { runs, ..Default::default() }));
-        }
         let name = text.lines().next().unwrap_or("Caption").chars().take(40).collect::<String>();
         let dur = c.duration;
         let q = json!({"time": c.start.0});

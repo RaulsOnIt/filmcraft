@@ -539,6 +539,107 @@ fn style_strip(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, menu: &S
             }
         }
     });
+    more_style_controls(ui, tr, actions);
+}
+
+/// The rest of a graphic's text options for the caption track (so captions need no upgrade to get them): caps and
+/// the faux styles, tracking, the outline's type, the box's padding and corners, and a drop shadow.
+fn more_style_controls(ui: &mut egui::Ui, tr: &filmcraft_project::CaptionTrack, actions: &mut Vec<(String, Value)>) {
+    let st = &tr.style;
+    let track = tr.id.0;
+    let set = |actions: &mut Vec<(String, Value)>, key: &str, v: Value| {
+        let mut p = json!({"track": track});
+        p[key] = v;
+        actions.push(("captions.setStyle".into(), p));
+    };
+    let number = |ui: &mut egui::Ui,
+                  actions: &mut Vec<(String, Value)>,
+                  label: &'static str,
+                  key: &str,
+                  now: f32,
+                  range: std::ops::RangeInclusive<f64>,
+                  unit: &str,
+                  enabled: bool| {
+        let out = craft::ui::text::NumberField::new(label, Bind::given(Some(f64::from(now))))
+            .range(range)
+            .fixed_decimals(1)
+            .unit(unit.to_string())
+            .enabled(enabled)
+            .automation_key(format!("text.captions.style.{key}"))
+            .show(ui);
+        for event in &out.events {
+            if let EditEvent::Commit { after: Some(after), .. } | EditEvent::Set { after: Some(after), .. } = event
+                && after.is_finite()
+                && *after != f64::from(now)
+            {
+                set(actions, key, json!(after));
+            }
+        }
+    };
+    let check = |ui: &mut egui::Ui, actions: &mut Vec<(String, Value)>, label: &'static str, key: &str, now: bool| {
+        let out = craft::ui::choice::Checkbox::new(Bind::given(now)).label(label).automation_key(format!("text.captions.style.{key}")).show(ui);
+        for event in &out.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event
+                && *after != now
+            {
+                set(actions, key, json!(after));
+            }
+        }
+    };
+    let choose = |ui: &mut egui::Ui, actions: &mut Vec<(String, Value)>, label: &'static str, key: &str, now: u32, names: &[(&'static str, &'static str)]| {
+        let entries: Vec<Entry<String>> = names.iter().map(|(k, l)| Entry::new((*k).to_string(), *l)).collect();
+        let current = names.get(now as usize).map_or(names[0].0, |n| n.0).to_string();
+        if let Some(v) = Select::new(label, Bind::given(current.clone()), &entries).automation_key(format!("text.captions.style.{key}")).show(ui).value()
+            && *v != current
+        {
+            set(actions, key, json!(v));
+        }
+    };
+    Bar::new(tl!("Caption text options"), BarKind::Options).wrap().show(ui, |ui, _| {
+        choose(
+            ui,
+            actions,
+            tl!("Capitalisation"),
+            "caps",
+            st.caps,
+            &[("normal", tl!("Normal")), ("allCaps", tl!("All Caps")), ("smallCaps", tl!("Small Caps"))],
+        );
+        check(ui, actions, tl!("Faux Bold"), "fauxBold", st.faux_bold);
+        check(ui, actions, tl!("Faux Italic"), "fauxItalic", st.faux_italic);
+        check(ui, actions, tl!("Underline"), "underline", st.underline);
+        check(ui, actions, tl!("Strikethrough"), "strikethrough", st.strikethrough);
+        number(ui, actions, tl!("Tracking"), "tracking", st.tracking, -200.0..=1000.0, "", true);
+        choose(
+            ui,
+            actions,
+            tl!("Outline type"),
+            "outlineType",
+            st.outline_type,
+            &[("outer", tl!("Outer")), ("center", tl!("Center")), ("inner", tl!("Inner"))],
+        );
+        number(ui, actions, tl!("Box padding"), "backgroundPadding", st.background_padding, 0.0..=200.0, "px", st.background);
+        number(ui, actions, tl!("Box corner radius"), "backgroundRadius", st.background_radius, 0.0..=200.0, "px", st.background);
+    });
+    Bar::new(tl!("Caption shadow"), BarKind::Options).wrap().show(ui, |ui, _| {
+        check(ui, actions, tl!("Shadow"), "shadow", st.shadow);
+        let [r, g, b, a] = st.shadow_color;
+        let color = craft::theme::Srgba::rgb(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0);
+        let picked = craft::color_ui::ui::ColorPopover::new(tl!("Shadow colour"), Bind::given(craft::color_ui::ui::PickedColor::rgb(color)))
+            .automation_key("text.captions.style.shadowColor")
+            .picker(|picker| picker.automation_key("text.captions.style.shadowColor.picker"))
+            .show(ui);
+        for event in &picked.events {
+            if let EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } = event {
+                let [r, g, b, _] = after.color.to_rgba().0;
+                set(actions, "shadowColor", json!([r, g, b, a]));
+            }
+        }
+        number(ui, actions, tl!("Shadow opacity"), "shadowOpacity", f32::from(a) / 2.55, 0.0..=100.0, "%", st.shadow);
+        number(ui, actions, tl!("Shadow angle"), "shadowAngle", st.shadow_angle, -360.0..=360.0, "°", st.shadow);
+        number(ui, actions, tl!("Shadow distance"), "shadowDistance", st.shadow_distance, 0.0..=200.0, "px", st.shadow);
+        number(ui, actions, tl!("Shadow size"), "shadowSize", st.shadow_size, 0.0..=200.0, "px", st.shadow);
+        number(ui, actions, tl!("Shadow blur"), "shadowBlur", st.shadow_blur, 0.0..=200.0, "px", st.shadow);
+    });
 }
 
 /// The track's subtitle outline (#5479): a switch, its width and its colour. Off is an outline of 0; turning it on

@@ -101,6 +101,27 @@ pub struct CaptionStyle {
     pub outline_join: u32,
     /// A mitred corner longer than this many outline widths is cut to a bevel.
     pub miter_limit: f32,
+    /// Capitalisation, as graphic text: 0 normal, 1 all caps, 2 small caps.
+    pub caps: u32,
+    pub faux_bold: bool,
+    pub faux_italic: bool,
+    pub underline: bool,
+    pub strikethrough: bool,
+    /// Letter spacing in thousandths of an em, as graphic text tracking.
+    pub tracking: f32,
+    /// Where the outline sits on the letters' edge: 0 outer, 1 centre, 2 inner.
+    pub outline_type: u32,
+    /// Background box padding and corner radius, in pixels at 1080 lines.
+    pub background_padding: f32,
+    pub background_radius: f32,
+    /// A drop shadow: colour (sRGB + alpha as its opacity), angle in degrees, distance, size and blur in pixels at
+    /// 1080 lines.
+    pub shadow: bool,
+    pub shadow_color: [u8; 4],
+    pub shadow_angle: f32,
+    pub shadow_distance: f32,
+    pub shadow_size: f32,
+    pub shadow_blur: f32,
 }
 
 impl Default for CaptionStyle {
@@ -120,6 +141,21 @@ impl Default for CaptionStyle {
             font_style: "SemiBold".into(),
             outline_join: 1,
             miter_limit: 2.5,
+            caps: 0,
+            faux_bold: false,
+            faux_italic: false,
+            underline: false,
+            strikethrough: false,
+            tracking: 0.0,
+            outline_type: 0,
+            background_padding: 10.0,
+            background_radius: 0.0,
+            shadow: false,
+            shadow_color: [0, 0, 0, 191],
+            shadow_angle: 135.0,
+            shadow_distance: 6.0,
+            shadow_size: 0.0,
+            shadow_blur: 12.0,
         }
     }
 }

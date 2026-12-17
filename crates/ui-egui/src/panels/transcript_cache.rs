@@ -28,6 +28,9 @@ impl Content {
 pub(crate) struct TranscriptCache {
     // A weak key neither retains a closed project nor allows an allocation address to be reused.
     project: Weak<Project>,
+    /// The session's edit count when this was built: an edit can change the project in place (one owner), keeping its
+    /// address, so the address alone left the Transcript tab showing words from before a transcribe or a replace.
+    revision: u64,
     view: Option<ItemId>,
     content: Arc<Content>,
     query: Option<String>,
@@ -38,12 +41,13 @@ impl TranscriptCache {
     pub fn content(&mut self, session: &Session) -> Arc<Content> {
         let view = session.state.active_sequence;
         let project = Arc::downgrade(&session.project);
-        if !self.project.ptr_eq(&project) || self.view != view {
+        if !self.project.ptr_eq(&project) || self.view != view || self.revision != session.revision {
             let words = filmcraft_engine::transcript::sequence_words(session);
             let paragraphs = paragraphs(&words, Tick::from_seconds_f64(1.5));
             let word_lookup = WordLookup::new(words);
             self.content = Arc::new(Content { paragraphs, word_lookup });
             self.project = project;
+            self.revision = session.revision;
             self.view = view;
             self.query = None;
         }

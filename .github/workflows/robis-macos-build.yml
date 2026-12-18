@@ -1,0 +1,35 @@
+name: Robis macOS build
+
+# Builds this fork's FilmCraft for Apple Silicon Macs and uploads a DMG with FilmCraft.app (ad-hoc
+# signed, not notarized: the first launch needs right-click > Open), plus the CLI zip. Start it from
+# the Actions tab (Run workflow) or by pushing to a robis/** branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [robis/**]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build and package (ad-hoc signed)
+        env:
+          MACOS_SIGN_IDENTITY: "-"
+          DIST: ${{ runner.temp }}/dist
+        run: bash packaging/macos/package.sh --arch aarch64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FilmCraft-robis-macos-arm64
+          path: ${{ runner.temp }}/dist/*
+          if-no-files-found: error

@@ -1,0 +1,36 @@
+name: Robis Windows build
+
+# Builds this fork's FilmCraft for Windows (x86_64) and uploads a ZIP with filmcraft.exe and
+# filmcraft-cli.exe. Start it from the Actions tab (Run workflow) or by pushing to a branch.
+on:
+  workflow_dispatch:
+  push:
+    branches: [create-captions-dialog, robis/**]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          lfs: true
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p filmcraft -p filmcraft-cli --features filmcraft/neural-voices
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "FilmCraft-robis"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item target/release/filmcraft.exe, target/release/filmcraft-cli.exe $out
+          Copy-Item LICENSE-MIT, LICENSE-APACHE, NOTICE, ATTRIBUTION.md $out
+          Compress-Archive -Path $out/* -DestinationPath FilmCraft-robis-windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FilmCraft-robis-windows-x64
+          path: FilmCraft-robis-windows-x64.zip

@@ -727,6 +727,19 @@ fn param_by_premiere_id(effect_id: &str, id: i32) -> Option<&'static str> {
             10 => "shutter_angle",
             _ => return None,
         },
+        // Lumetri Color: each section has a disclosure arrow stored under the section's name
+        // ("Basic Correction", id 2) and a separate, unnamed on/off checkbox right after it.
+        // Reading the arrow as the switch turned closed-but-active sections off.
+        "lumetri" => match id {
+            3 => "basic_on",
+            23 => "creative_on",
+            37 => "curves_on",
+            46 => "wheels_on",
+            68 => "hsl_on",
+            50 => "vignette_on",
+            2 | 22 | 36 | 45 | 67 | 49 => "",
+            _ => return None,
+        },
         "drop_shadow" => match id {
             1 => "color",
             2 => "opacity",
@@ -982,6 +995,12 @@ fn param_synonyms(effect_id: &str, key: &str) -> Vec<&'static str> {
         "mix" | "mezcla" => add(&["mix", "amount"]),
         "bypass" | "omitir" => add(&["bypass"]),
         "level" | "niveldevolumen" => add(&["level"]),
+        // Premiere's own Levels names its RGB channel parameters "(RGB) White Input Level" etc.
+        "rgbblackinputlevel" if effect_id == "levels" => add(&["in_black"]),
+        "rgbwhiteinputlevel" if effect_id == "levels" => add(&["in_white"]),
+        "rgbblackoutputlevel" if effect_id == "levels" => add(&["out_black"]),
+        "rgbwhiteoutputlevel" if effect_id == "levels" => add(&["out_white"]),
+        "rgbgamma" if effect_id == "levels" => add(&["gamma"]),
         _ => {}
     }
     v

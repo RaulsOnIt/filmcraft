@@ -444,6 +444,100 @@ fn parse_prfpset_extracts_presets_cleanly() {
 }
 
 #[test]
+fn premiere_levels_rgb_channel_keys_survive_import() {
+    // Premiere's own Levels names its parameters "(RGB) White Input Level" and so on; a flash
+    // preset that animates it must stay animated instead of importing as a no-op Levels.
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+	<Tree ObjectID="1"><RootBin ObjectRef="2"/></Tree>
+	<BinTreeItem ObjectID="2">
+		<Items Version="1"><Item Index="0" ObjectRef="3"/></Items>
+		<TreeItemBase Version="4"><Name>Root</Name></TreeItemBase>
+	</BinTreeItem>
+	<TreeItem ObjectID="3">
+		<TreeItemBase Version="4"><Name>Flash</Name><Data ObjectRef="4"/></TreeItemBase>
+	</TreeItem>
+	<FilterPresetItem ObjectID="4">
+		<FilterPresets Version="1"><FilterPreset Index="0" ObjectRef="5"/></FilterPresets>
+	</FilterPresetItem>
+	<FilterPreset ObjectID="5">
+		<FilterMatchName>PR.ADBE Levels</FilterMatchName>
+		<Component ObjectRef="6"/>
+		<AnchorInPoint>0</AnchorInPoint>
+		<AnchorOutPoint>254016000000</AnchorOutPoint>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="6">
+		<Component Version="6">
+			<DisplayName>Levels</DisplayName>
+			<Params Version="1"><Param Index="0" ObjectRef="7"/></Params>
+		</Component>
+	</VideoFilterComponent>
+	<VideoComponentParam ObjectID="7">
+		<Keyframes>0,115,0,0,0,0.16666666666666666,0,0.16666666666666666;127008000000,176,0,0,0,0.16666666666666666,0,0.16666666666666666;</Keyframes>
+		<ParameterID>2</ParameterID>
+		<IsTimeVarying>true</IsTimeVarying>
+		<CurrentValue>0</CurrentValue>
+		<Name>(RGB) White Input Level</Name>
+	</VideoComponentParam>
+</PremiereData>"#;
+    let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse levels prfpset");
+    assert_eq!(parsed.presets.len(), 1);
+    let fx = &parsed.presets[0].effects[0];
+    assert_eq!(fx.effect, "levels");
+    let white = fx.params.get("in_white").expect("white input level imported");
+    assert!(white.keyframes.len() >= 2, "flash animation kept: {white:?}");
+    assert_ne!(
+        format!("{:?}", white.keyframes.first().map(|k| &k.value)),
+        format!("{:?}", white.keyframes.last().map(|k| &k.value)),
+        "the keys change the level"
+    );
+}
+
+#[test]
+fn premiere_lumetri_section_switch_is_not_its_disclosure_arrow() {
+    // "Basic Correction" (id 2) is the collapsed section arrow; the unnamed id 3 is the switch.
+    let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<PremiereData Version="3">
+	<Tree ObjectID="1"><RootBin ObjectRef="2"/></Tree>
+	<BinTreeItem ObjectID="2">
+		<Items Version="1"><Item Index="0" ObjectRef="3"/></Items>
+		<TreeItemBase Version="4"><Name>Root</Name></TreeItemBase>
+	</BinTreeItem>
+	<TreeItem ObjectID="3">
+		<TreeItemBase Version="4"><Name>Background</Name><Data ObjectRef="4"/></TreeItemBase>
+	</TreeItem>
+	<FilterPresetItem ObjectID="4">
+		<FilterPresets Version="1"><FilterPreset Index="0" ObjectRef="5"/></FilterPresets>
+	</FilterPresetItem>
+	<FilterPreset ObjectID="5">
+		<FilterMatchName>AE.ADBE Lumetri</FilterMatchName>
+		<Component ObjectRef="6"/>
+	</FilterPreset>
+	<VideoFilterComponent ObjectID="6">
+		<Component Version="6">
+			<DisplayName>Lumetri Color</DisplayName>
+			<Params Version="1"><Param Index="0" ObjectRef="7"/><Param Index="1" ObjectRef="8"/></Params>
+		</Component>
+	</VideoFilterComponent>
+	<VideoComponentParam ObjectID="7">
+		<ParameterID>2</ParameterID>
+		<StartKeyframe>-91445760000000000,false,0,0,0,0,0,0</StartKeyframe>
+		<Name>Basic Correction</Name>
+	</VideoComponentParam>
+	<VideoComponentParam ObjectID="8">
+		<ParameterID>3</ParameterID>
+		<StartKeyframe>-91445760000000000,true,0,0,0,0,0,0</StartKeyframe>
+		<Name> </Name>
+	</VideoComponentParam>
+</PremiereData>"#;
+    let parsed = crate::presets::parse_file_detailed(xml.as_bytes()).expect("parse lumetri prfpset");
+    let fx = &parsed.presets[0].effects[0];
+    assert_eq!(fx.effect, "lumetri");
+    let on = fx.params.get("basic_on").map(|p| format!("{:?}", p.value));
+    assert_eq!(on.as_deref(), Some("Bool(true)"), "basic correction stays on");
+}
+
+#[test]
 fn mixed_supported_and_unsupported_preset_reports_warning() {
     let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
 <PremiereData Version="3">
